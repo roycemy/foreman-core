@@ -30,6 +30,9 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           EXPLORBOT_URL: https://alterhq.app
           EXPLORBOT_AI_PROVIDER: groq
+          # Explorbot's built-in Groq defaults point at a retired model; pin the current ones.
+          EXPLORBOT_VISION_MODEL: groq/qwen/qwen3.8-27b
+          EXPLORBOT_AGENTIC_MODEL: groq/qwen/qwen3.8-27b
           EXPLORBOT_KNOWLEDGE_FILE: qa/alter-qa.md
           EXPLORBOT_NO_BANNER: "1"
         # /api/qa-mode sets the server's QA read-only cookie, then redirects to /hq.
