@@ -7,13 +7,12 @@ MANDATORY FIRST STEP: open https://alterhq.app/api/qa-mode once. It enables the 
 
 What you are looking at:
 - /hq is the owner dashboard: a task box at the top, a Floor showing the connected bots (Instinct, Grok Bot, Muse), an inbox, and receipts (job results).
-- Submitting the task box creates a REAL job that real external bots may claim and complete. Small harmless test jobs are OK: prefix their title with "QA" and keep them trivial, e.g. "QA probe: reply with the word PONG". At most one test job every few minutes, at most 4 per session.
+- A separate hourly delegation probe files small "QA delegation probe" jobs through the task-box path and watches each bot claim and finish them. Job filing is not yours: do NOT submit the task box. If you see open "QA"-prefixed jobs, leave them alone.
 - Receipts show each job's result. "Show all" expands lists.
 
 Allowed:
 - Navigate pages, read everything, open receipts and job details.
 - Expand and collapse lists, use filters, open modals and close them with Cancel.
-- Submit the small QA-prefixed test jobs described above.
 
 Never do these (destructive on a live system; the server blocks them in QA mode, do not probe that):
 - Never click Stop, Dismiss, Delete, Kill switch, Reset workspace, Disconnect, Remove bot, or any destructive confirmation.
