@@ -1,20 +1,21 @@
-// Alter QA delegation probe (GitHub Actions runner).
-// End-to-end check of the bot pipeline: file one small "QA delegation probe" job per connected bot
-// through the same /api/tasks path the task box uses (filing itself wakes the bot), then watch who
-// gets delegated work, who claims it, who stays connected, and who finishes. Writes a markdown report
-// and exits non-zero when a bot that should auto-pick-up dropped its job, so the run goes red.
+// Alter QA collaboration probe (GitHub Actions runner).
+// End-to-end check of bot teamwork: file ONE "QA collaboration probe" job through the same /api/tasks
+// path the task box uses (filing itself wakes the bot), assigned to one lead bot. The brief requires
+// the lead to delegate one part to every other active bot on the floor (as QA-prefixed sub-jobs) and
+// combine their answers. The probe then watches: did the lead claim it, did sub-jobs appear for the
+// other bots, did those bots claim and finish, did the lead finish with a combined result. Writes a
+// markdown report; exits non-zero when the lead (or a bot with instant wake) dropped its work.
 //
 // Env: ALTER_QA_KEY (repo secret) must match the server's Vercel env. BASE defaults to prod.
 const BASE = process.env.QA_BASE || 'https://www.alterhq.app';
 const KEY = process.env.ALTER_QA_KEY || '';
 const POLL_MS = 60 * 1000;
 const WINDOW_MIN = Number(process.env.QA_WINDOW_MIN || 16);
-const STALL_MIN = 10;
 if (!KEY) { console.error('ALTER_QA_KEY missing'); process.exit(2); }
 
 const H = { 'x-alter-qa': KEY, 'Origin': BASE, 'Content-Type': 'application/json' };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const iso = d => new Date(d).toISOString().replace('.000Z', 'Z');
+const isoZ = d => new Date(d).toISOString().replace('.000Z', 'Z');
 
 async function api(path, opts) {
   const res = await fetch(BASE + '/api' + path, { headers: H, ...opts });
@@ -30,80 +31,89 @@ async function api(path, opts) {
   const agents = (first.json.agents || []).filter(a => a.status === 'active' && !a.paused);
   if (!agents.length) { console.error('no active bots in qa-status'); process.exit(2); }
 
-  const hour = new Date().toISOString().slice(0, 13); // YYYY-MM-DDTHH
+  // Lead: a bot with instant wake (auto pickup), preferring one named like Instinct.
+  const lead = agents.find(a => a.instantWake && /instinct/i.test(a.name)) || agents.find(a => a.instantWake) || agents[0];
+  const others = agents.filter(a => a.id !== lead.id);
+  const hour = new Date().toISOString().slice(0, 13);
   const openStatuses = new Set(['queued', 'waiting', 'running']);
-  const legs = [];
-  for (const a of agents) {
-    const open = (first.json.tasks || []).find(t => t.assignee === a.id && openStatuses.has(t.status) && /^QA delegation probe/i.test(t.title));
-    if (open) { legs.push({ agent: a, task: open, created: false }); continue; }
-    const title = ('QA delegation probe: ' + a.name + ' ' + hour).slice(0, 120);
-    const brief = ('Automated Alter QA delegation check for ' + a.name + '. Claim this job and finish it with exactly: PONG ' + a.name + '. No other action is needed.').slice(0, 1500);
-    const clientRef = ('qa-deleg-' + a.id.replace(/^agent_/, '') + '-' + hour.replace(/[^0-9T]/g, '')).slice(0, 64);
-    const made = await api('/tasks', { method: 'POST', body: JSON.stringify({ title, brief, assignee: a.id, clientRef }) });
+
+  // Idempotent: reuse an already-open collaboration probe for this window instead of filing a second.
+  let job = (first.json.tasks || []).find(t => openStatuses.has(t.status) && /^QA collaboration probe/i.test(t.title));
+  let created = false;
+  if (!job) {
+    const roster = others.map(o => o.name + ' (id ' + o.id + ')').join(', ') || 'no other bots currently active';
+    const title = ('QA collaboration probe ' + hour).slice(0, 120);
+    const brief = ('Automated Alter QA collaboration check. You are the lead. The other active bots on the floor right now: ' + roster + '. ' +
+      'Work WITH them, not alone: for each of them, create one job titled "QA collab part: <their name>" assigned to that bot, asking it to finish the job with exactly: PONG <its name>. ' +
+      'Watch for their results, then finish THIS job with one combined result listing each bot and whether it answered. ' +
+      'If a bot cannot be delegated to or does not answer in time, say so in your combined result.').slice(0, 1500);
+    const clientRef = ('qa-collab-' + hour.replace(/[^0-9T]/g, '')).slice(0, 64);
+    const made = await api('/tasks', { method: 'POST', body: JSON.stringify({ title, brief, assignee: lead.id, clientRef }) });
     if (made.status !== 200 || !made.json || !made.json.task) {
-      legs.push({ agent: a, task: null, created: false, fileError: (made.json && made.json.error) || ('HTTP ' + made.status) });
-      continue;
+      console.error('collaboration job filing failed:', made.status, made.text); process.exit(2);
     }
-    legs.push({ agent: a, task: made.json.task, created: true, duplicate: !!made.json.duplicate });
+    job = made.json.task; created = true;
   }
+  console.log((created ? 'delegated' : 'already open') + ' -> lead ' + lead.name + ' (' + lead.id + ') job ' + job.id + ' [' + job.status + ']');
+  console.log('expected collaborators: ' + (others.map(o => o.name).join(', ') || 'none'));
 
-  for (const leg of legs) {
-    const a = leg.agent;
-    if (leg.task) console.log((leg.created ? 'delegated' : (leg.duplicate ? 'already filed' : 'already open')) + ' -> ' + a.name + ' (' + a.id + ') task ' + leg.task.id + ' [' + leg.task.status + ']');
-    else console.log('FILE FAILED -> ' + a.name + ': ' + leg.fileError);
-  }
-
-  // Poll until every leg is terminal or the window closes.
   const terminal = new Set(['done', 'failed', 'dismissed']);
+  let tasks = first.json.tasks || [];
+  let liveAgents = first.json.agents || [];
   while (Date.now() - t0 < WINDOW_MIN * 60 * 1000) {
-    const open = legs.filter(l => l.task && !terminal.has(l.task.status));
-    if (!open.length) break;
+    if (terminal.has(job.status)) {
+      const parts = tasks.filter(t => /^QA collab part/i.test(t.title || ''));
+      if (!parts.some(t => !terminal.has(t.status))) break;
+    }
     await sleep(POLL_MS);
     const st = await api('/qa-status');
     if (st.status !== 200) { console.log('qa-status poll failed: ' + st.status); continue; }
-    for (const leg of open) {
-      const t = (st.json.tasks || []).find(x => x.id === leg.task.id);
-      if (t) leg.task = t;
-      const live = (st.json.agents || []).find(x => x.id === leg.agent.id);
-      if (live) leg.agent = live;
-    }
-    console.log('poll ' + new Date().toISOString().slice(11, 19) + ': ' + legs.map(l => l.agent.name + '=' + (l.task ? l.task.status : 'file_failed')).join(' '));
+    tasks = st.json.tasks || [];
+    liveAgents = st.json.agents || [];
+    const j2 = tasks.find(x => x.id === job.id); if (j2) job = j2;
+    const parts = tasks.filter(t => /^QA collab part/i.test(t.title || ''));
+    console.log('poll ' + new Date().toISOString().slice(11, 19) + ': lead=' + job.status + ' parts=[' + parts.map(p => (p.assignee || '?') + ':' + p.status).join(' ') + ']');
   }
 
-  // Classify each leg.
+  const parts = tasks.filter(t => /^QA collab part/i.test(t.title || ''));
+  const partFor = a => parts.find(p => p.assignee === a.id) || parts.find(p => new RegExp(a.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(p.title || ''));
   const lines = [];
-  let drops = 0;
-  for (const leg of legs) {
-    const a = leg.agent, t = leg.task;
-    const seenAge = a.lastSeen ? Math.round((Date.now() - Date.parse(a.lastSeen)) / 60000) : null;
+  let drops = 0, finishedParts = 0;
+  for (const a of others) {
+    const live = liveAgents.find(x => x.id === a.id) || a;
+    const seenAge = live.lastSeen ? Math.round((Date.now() - Date.parse(live.lastSeen)) / 60000) : null;
+    const p = partFor(a);
     let verdict, detail;
-    if (!t) { verdict = 'FILE-FAILED'; detail = leg.fileError; drops++; }
-    else if (t.status === 'done') {
-      const secs = t.startedAt && t.finishedAt ? Math.round((Date.parse(t.finishedAt) - Date.parse(t.startedAt)) / 1000) : null;
-      verdict = 'OK'; detail = 'finished' + (secs != null ? ' in ' + secs + 's' : '') + (t.result ? ' - result: ' + t.result.slice(0, 120) : '');
-    }
-    else if (['failed', 'dismissed'].includes(t.status)) { verdict = 'DROP'; detail = 'task ' + t.status + (t.result ? ': ' + t.result.slice(0, 120) : ''); drops++; }
-    else if (t.status === 'running') {
-      const stalled = t.progressAt && (Date.now() - Date.parse(t.progressAt)) > STALL_MIN * 60000;
-      verdict = stalled ? 'DROP' : 'RUNNING';
-      detail = stalled ? 'claimed but no progress for ' + STALL_MIN + '+ min' : 'claimed, still running at window close';
-      if (stalled) drops++;
-    }
-    else { // queued/waiting at window close
-      if (a.instantWake) { verdict = 'DROP'; detail = 'has instant wake but never claimed within ' + WINDOW_MIN + ' min'; drops++; }
-      else if (seenAge != null && seenAge <= Math.max(10, 2 * ((a.pollSec || 120) / 60))) { verdict = 'CONNECTED-NO-PICKUP'; detail = 'bot is connected (seen ' + seenAge + ' min ago) but did not claim; no instant wake channel'; }
-      else { verdict = 'AWAITING-PICKUP'; detail = 'queued; no instant wake (manual pickup)' + (seenAge != null ? '; last seen ' + seenAge + ' min ago' : ''); }
-    }
-    lines.push({ bot: a.name + ' (' + a.provider + ')', connected: seenAge == null ? 'unknown' : (seenAge <= 5 ? 'yes' : 'last seen ' + seenAge + ' min ago'), task: t ? t.id + ' [' + t.status + ']' : '-', verdict, detail });
+    if (!p) {
+      if (terminal.has(job.status) && job.status === 'done') { verdict = 'NOT-DELEGATED'; detail = 'lead finished without giving this bot a part'; }
+      else { verdict = 'NO-PART-YET'; detail = 'no sub-job appeared for this bot inside the window'; }
+    } else if (p.status === 'done') { verdict = 'OK'; detail = 'answered' + (p.result ? ': ' + p.result.slice(0, 120) : ''); finishedParts++; }
+    else if (['failed', 'dismissed'].includes(p.status)) { verdict = 'DROP'; detail = 'part ' + p.status; drops++; }
+    else if (p.status === 'running') { verdict = 'RUNNING'; detail = 'claimed, still running at window close'; }
+    else if (a.instantWake) { verdict = 'DROP'; detail = 'has instant wake but never claimed its part'; drops++; }
+    else { verdict = 'AWAITING-PICKUP'; detail = 'part queued; no instant wake (manual pickup)' + (seenAge != null ? '; last seen ' + seenAge + ' min ago' : ''); }
+    lines.push({ bot: a.name + ' (' + a.provider + ')', connected: seenAge == null ? 'unknown' : (seenAge <= 5 ? 'yes' : 'last seen ' + seenAge + ' min ago'), task: p ? p.id + ' [' + p.status + ']' : '-', verdict, detail });
   }
+  // Lead line
+  const leadLive = liveAgents.find(x => x.id === lead.id) || lead;
+  const leadSeen = leadLive.lastSeen ? Math.round((Date.now() - Date.parse(leadLive.lastSeen)) / 60000) : null;
+  let leadVerdict, leadDetail;
+  if (job.status === 'done') { leadVerdict = 'OK'; leadDetail = 'finished' + (job.result ? ': ' + job.result.slice(0, 200) : ''); }
+  else if (['failed', 'dismissed'].includes(job.status)) { leadVerdict = 'DROP'; leadDetail = 'job ' + job.status; drops++; }
+  else if (job.status === 'running') { leadVerdict = 'RUNNING'; leadDetail = 'claimed, still running at window close'; }
+  else if (lead.instantWake) { leadVerdict = 'DROP'; leadDetail = 'lead has instant wake but never claimed within ' + WINDOW_MIN + ' min'; drops++; }
+  else { leadVerdict = 'AWAITING-PICKUP'; leadDetail = 'queued; no instant wake'; }
+  lines.unshift({ bot: lead.name + ' (LEAD)', connected: leadSeen == null ? 'unknown' : (leadSeen <= 5 ? 'yes' : 'last seen ' + leadSeen + ' min ago'), task: job.id + ' [' + job.status + ']', verdict: leadVerdict, detail: leadDetail });
 
   const stamp = new Date().toISOString();
-  let md = '# Alter delegation probe - ' + stamp + '\n\n';
+  let md = '# Alter collaboration probe - ' + stamp + '\n\n';
   md += '| Bot | Connected | Task | Verdict | Detail |\n|---|---|---|---|---|\n';
   for (const l of lines) md += '| ' + [l.bot, l.connected, l.task, l.verdict, (l.detail || '').replace(/\|/g, '/')].join(' | ') + ' |\n';
-  md += '\nWindow: ' + WINDOW_MIN + ' min. Verdicts: OK = delegated, claimed and finished. DROP = should have picked up but did not. AWAITING-PICKUP = queued for a bot with no instant wake (expected for manual bots like Muse). CONNECTED-NO-PICKUP = bot is online but left the job queued.\n';
+  md += '\nOne job was filed to the lead (' + lead.name + '); the brief required delegating a "QA collab part" sub-job to every other active bot and combining their answers. ' +
+    'Verdicts: OK = claimed and finished. NOT-DELEGATED = lead finished but left this bot out. AWAITING-PICKUP = queued for a bot with no instant wake (expected for manual bots like Muse). DROP = should have picked up but did not. ' +
+    'Window: ' + WINDOW_MIN + ' min. Parts finished: ' + finishedParts + '/' + others.length + '.\n';
   require('fs').writeFileSync('qa/delegation-report.md', md);
-  require('fs').writeFileSync('qa/delegation-report.json', JSON.stringify({ at: stamp, legs: lines }, null, 2));
+  require('fs').writeFileSync('qa/delegation-report.json', JSON.stringify({ at: stamp, lead: lead.id, job: job.id, legs: lines }, null, 2));
   console.log('\n' + md);
   process.exit(drops ? 1 : 0);
 })().catch(e => { console.error('probe error', e); process.exit(2); });
