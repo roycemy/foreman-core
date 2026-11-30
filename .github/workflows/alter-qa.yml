@@ -35,8 +35,8 @@ jobs:
           EXPLORBOT_AGENTIC_MODEL: groq/qwen/qwen3.8-27b
           EXPLORBOT_KNOWLEDGE_FILE: qa/alter-qa.md
           EXPLORBOT_NO_BANNER: "1"
-        # /api/qa-mode sets the server's QA read-only cookie, then redirects to /hq.
-        run: npx explorbot explore "/api/qa-mode" --max-tests 4 --max-duration 22
+        # /api/qa-mode?stay=1 sets the server's QA read-only cookie and stays put (no redirect), so Explorbot URL verification passes.
+        run: npx explorbot explore "/api/qa-mode?stay=1" --max-tests 4 --max-duration 22
 
       - name: Upload QA reports
         if: always()
