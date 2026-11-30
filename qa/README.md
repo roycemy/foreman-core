@@ -39,12 +39,14 @@ Nothing else. The workflow file (`.github/workflows/alter-qa.yml`) runs every ho
 
 ## Delegation probe (alter-qa-delegation.yml)
 
-Runs hourly at :47 (and on demand) from `qa/delegation-probe.cjs`. It files one small
-"QA delegation probe" job per active bot through the same `/api/tasks` path the task box
-uses (filing wakes the bot), then watches for up to 16 minutes: who got delegated work,
-who claimed it, who stayed connected, and who finished (expected reply `PONG <name>`).
-Bots with no instant wake (Muse today) are reported as awaiting manual pickup, not failures.
-The run goes red when a bot that should auto-pick-up drops its job. Reports land as the
+Runs hourly at :47 (and on demand) from `qa/delegation-probe.cjs`. It files ONE
+"QA collaboration probe" job through the same `/api/tasks` path the task box uses
+(filing wakes the bot), assigned to a lead bot. The brief requires the lead to delegate
+one "QA collab part" sub-job to every other active bot and combine their answers. The
+probe then watches for up to 16 minutes: did the lead claim it, did parts appear, did the
+other bots claim and finish theirs, did the lead finish with a combined result. Bots with
+no instant wake (Muse today) are reported as awaiting manual pickup, not failures. The run
+goes red when the lead or an instant-wake bot drops its work. Reports land as the
 `alter-delegation-report-*` artifact (`qa/delegation-report.md`).
 
 Setup: one shared key `ALTER_QA_KEY` must exist both as a GitHub repository secret
