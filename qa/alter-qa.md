@@ -7,7 +7,7 @@ MANDATORY FIRST STEP: open https://alterhq.app/api/qa-mode once. It enables the 
 
 What you are looking at:
 - /hq is the owner dashboard: a task box at the top, a Floor showing the connected bots (Instinct, Grok Bot, Muse), an inbox, and receipts (job results).
-- A separate hourly delegation probe files small "QA delegation probe" jobs through the task-box path and watches each bot claim and finish them. Job filing is not yours: do NOT submit the task box. If you see open "QA"-prefixed jobs, leave them alone.
+- A separate hourly collaboration probe files one "QA collaboration probe" job through the task-box path; a lead bot then delegates "QA collab part" sub-jobs to the other bots. Job filing is not yours: do NOT submit the task box. If you see open "QA"-prefixed jobs, leave them alone.
 - Receipts show each job's result. "Show all" expands lists.
 
 Allowed:
