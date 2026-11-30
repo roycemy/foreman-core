@@ -46,7 +46,9 @@ one "QA collab part" sub-job to every other active bot and combine their answers
 probe then watches for up to 16 minutes: did the lead claim it, did parts appear, did the
 other bots claim and finish theirs, did the lead finish with a combined result. Bots with
 no instant wake (Muse today) are reported as awaiting manual pickup, not failures. The run
-goes red when the lead or an instant-wake bot drops its work. Reports land as the
+goes red when the lead or an instant-wake bot drops its work. Every run also measures
+timing per step (wake+claim, handoff to each bot, each finish, the combine, total) and
+names the bottleneck with a concrete "cut" suggestion. Reports land as the
 `alter-delegation-report-*` artifact (`qa/delegation-report.md`).
 
 Setup: one shared key `ALTER_QA_KEY` must exist both as a GitHub repository secret
