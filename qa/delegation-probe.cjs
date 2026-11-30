@@ -76,6 +76,22 @@ async function api(path, opts) {
   }
 
   const parts = tasks.filter(t => /^QA collab part/i.test(t.title || ''));
+  const sec = (a, b) => (a && b) ? Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 1000)) : null;
+  const fmt = v => v == null ? '-' : v + 's';
+  const timing = [];
+  timing.push({ stage: 'wake+claim (lead)', detail: 'job filed -> lead started', secs: sec(job.createdAt, job.startedAt) });
+  for (const p of parts) {
+    const who = (liveAgents.find(x => x.id === p.assignee) || {}).name || p.assignee || '?';
+    timing.push({ stage: 'handoff -> ' + who, detail: 'lead started -> part filed', secs: sec(job.startedAt, p.createdAt) });
+    timing.push({ stage: 'wake+claim ' + who, detail: 'part filed -> part started', secs: sec(p.createdAt, p.startedAt) });
+    timing.push({ stage: 'finish ' + who, detail: 'part started -> part done', secs: sec(p.startedAt, p.finishedAt) });
+  }
+  const lastPartDone = parts.map(p => p.finishedAt).filter(Boolean).sort().pop();
+  timing.push({ stage: 'combine (lead)', detail: 'last part done -> lead done', secs: sec(lastPartDone, job.finishedAt) });
+  timing.push({ stage: 'TOTAL', detail: 'job filed -> lead done', secs: sec(job.createdAt, job.finishedAt) });
+  const measured = timing.filter(t => t.secs != null && !/^TOTAL/.test(t.stage));
+  const bottleneck = measured.length ? measured.reduce((a, b) => (b.secs > a.secs ? b : a)) : null;
+
   const partFor = a => parts.find(p => p.assignee === a.id) || parts.find(p => new RegExp(a.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(p.title || ''));
   const lines = [];
   let drops = 0, finishedParts = 0;
@@ -112,6 +128,16 @@ async function api(path, opts) {
   md += '\nOne job was filed to the lead (' + lead.name + '); the brief required delegating a "QA collab part" sub-job to every other active bot and combining their answers. ' +
     'Verdicts: OK = claimed and finished. NOT-DELEGATED = lead finished but left this bot out. AWAITING-PICKUP = queued for a bot with no instant wake (expected for manual bots like Muse). DROP = should have picked up but did not. ' +
     'Window: ' + WINDOW_MIN + ' min. Parts finished: ' + finishedParts + '/' + others.length + '.\n';
+  md += '\n## Timing per step\n\n| Step | Span | Seconds |\n|---|---|---|\n';
+  for (const t of timing) md += '| ' + t.stage + ' | ' + t.detail + ' | ' + fmt(t.secs) + ' |\n';
+  if (bottleneck) {
+    md += '\nBottleneck: ' + bottleneck.stage + ' (' + bottleneck.detail + ', ' + fmt(bottleneck.secs) + '). ';
+    md += /handoff/.test(bottleneck.stage) ? 'Cut: the lead is slow to delegate - shorten the brief or pre-seed the roster.' :
+      /wake\+claim/.test(bottleneck.stage) ? 'Cut: wake delivery or pickup lag - check the wake channel and that bot\'s poll/presence.' :
+      /finish/.test(bottleneck.stage) ? 'Cut: that bot is slow to complete - shrink the part ask or check its model latency.' :
+      /combine/.test(bottleneck.stage) ? 'Cut: the lead waits too long to combine - cap its wait in the brief.' : '';
+    md += '\n';
+  } else md += '\nNo completed steps to time yet.\n';
   require('fs').writeFileSync('qa/delegation-report.md', md);
   require('fs').writeFileSync('qa/delegation-report.json', JSON.stringify({ at: stamp, lead: lead.id, job: job.id, legs: lines }, null, 2));
   console.log('\n' + md);
