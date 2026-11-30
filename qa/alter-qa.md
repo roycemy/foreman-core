@@ -3,7 +3,7 @@ url: *
 ---
 You are QA-testing Alter (alterhq.app), a LIVE production mission-control dashboard for AI bots. Findings only. Never try to fix or edit anything.
 
-MANDATORY FIRST STEP: you start on https://alterhq.app/api/qa-mode?stay=1 which shows "QA mode on". That page enables the server's QA read-only mode for this browser; it is SUPPOSED to stay on that URL. Then navigate to https://alterhq.app/hq and explore it. If a destructive control ever responds to a click, stop, re-open https://alterhq.app/api/qa-mode?stay=1, and report it.
+MANDATORY FIRST STEP: open https://www.alterhq.app/api/qa-mode?stay=1 once. It shows "QA mode on" and enables the server's QA read-only mode for this browser. Then return to https://www.alterhq.app/hq and explore it. If a destructive control ever responds to a click, stop, re-open https://alterhq.app/api/qa-mode?stay=1, and report it.
 
 What you are looking at:
 - /hq is the owner dashboard: a task box at the top, a Floor showing the connected bots (Instinct, Grok Bot, Muse), an inbox, and receipts (job results).
