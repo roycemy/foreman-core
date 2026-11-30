@@ -28,15 +28,15 @@ jobs:
       - name: Run Explorbot against the live Alter dashboard
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          EXPLORBOT_URL: https://alterhq.app
+          EXPLORBOT_URL: https://www.alterhq.app
           EXPLORBOT_AI_PROVIDER: groq
           # Explorbot's built-in Groq defaults point at a retired model; pin the current ones.
           EXPLORBOT_VISION_MODEL: groq/qwen/qwen3.8-27b
           EXPLORBOT_AGENTIC_MODEL: groq/qwen/qwen3.8-27b
           EXPLORBOT_KNOWLEDGE_FILE: qa/alter-qa.md
           EXPLORBOT_NO_BANNER: "1"
-        # /api/qa-mode?stay=1 sets the server's QA read-only cookie and stays put (no redirect), so Explorbot URL verification passes.
-        run: npx explorbot explore "/api/qa-mode?stay=1" --max-tests 4 --max-duration 22
+        # Entry is /hq; the knowledge file's first step opens /api/qa-mode?stay=1 to arm the QA read-only cookie.
+        run: npx explorbot explore "/hq" --max-tests 4 --max-duration 22
 
       - name: Upload QA reports
         if: always()
