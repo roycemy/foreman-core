@@ -36,3 +36,21 @@ Nothing else. The workflow file (`.github/workflows/alter-qa.yml`) runs every ho
 - Free Groq tier is rate-limited (roughly 30 requests/min, ~1K requests/day per model). Hitting the daily cap just fails that hour's run; the next hour retries. No cost ever.
 - Test jobs the bot files are prefixed "QA" and are trivial by design. Real bots (Instinct, Grok, Muse) may claim and answer them — that is the point.
 - To pause the QA bot: **Actions** tab → **Alter QA (Explorbot)** → **...** menu → **Disable workflow**.
+
+## Delegation probe (alter-qa-delegation.yml)
+
+Runs hourly at :47 (and on demand) from `qa/delegation-probe.cjs`. It files ONE
+"QA collaboration probe" job through the same `/api/tasks` path the task box uses
+(filing wakes the bot), assigned to a lead bot. The brief requires the lead to delegate
+one "QA collab part" sub-job to every other active bot and combine their answers. The
+probe then watches for up to 16 minutes: did the lead claim it, did parts appear, did the
+other bots claim and finish theirs, did the lead finish with a combined result. Bots with
+no instant wake (Muse today) are reported as awaiting manual pickup, not failures. The run
+goes red when the lead or an instant-wake bot drops its work. Every run also measures
+timing per step (wake+claim, handoff to each bot, each finish, the combine, total) and
+names the bottleneck with a concrete "cut" suggestion. Reports land as the
+`alter-delegation-report-*` artifact (`qa/delegation-report.md`).
+
+Setup: one shared key `ALTER_QA_KEY` must exist both as a GitHub repository secret
+(workflow side) and as a Vercel env var (server side). The server accepts only
+"QA "-prefixed titles from this path and rate-limits it per IP.

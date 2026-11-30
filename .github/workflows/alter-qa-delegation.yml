@@ -1,0 +1,29 @@
+name: Alter QA delegation probe
+on:
+  schedule:
+    - cron: '47 * * * *'   # hourly, half an hour after the Explorbot run at :17
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  delegation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Probe bot delegation end to end
+        env:
+          ALTER_QA_KEY: ${{ secrets.ALTER_QA_KEY }}
+        run: node qa/delegation-probe.cjs
+      - name: Upload probe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alter-delegation-report-${{ github.run_id }}
+          path: qa/delegation-report.*
+          if-no-files-found: ignore
+          retention-days: 14
