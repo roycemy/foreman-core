@@ -1,0 +1,45 @@
+name: Alter QA (Explorbot)
+
+on:
+  schedule:
+    - cron: '17 * * * *'   # hourly, offset minute
+  workflow_dispatch:
+
+concurrency:
+  group: alter-qa
+  cancel-in-progress: false
+
+jobs:
+  explore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Explorbot and Chromium
+        run: |
+          npm i explorbot --no-save
+          npx playwright install --with-deps chromium
+
+      - name: Run Explorbot against the live Alter dashboard
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          EXPLORBOT_URL: https://alterhq.app
+          EXPLORBOT_AI_PROVIDER: groq
+          EXPLORBOT_KNOWLEDGE_FILE: qa/alter-qa.md
+          EXPLORBOT_NO_BANNER: "1"
+        # /api/qa-mode sets the server's QA read-only cookie, then redirects to /hq.
+        run: npx explorbot explore "/api/qa-mode" --max-tests 4 --max-duration 22
+
+      - name: Upload QA reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alter-qa-reports-${{ github.run_number }}
+          path: ~/.explorbot/sites/alterhq.app/output/
+          if-no-files-found: warn
+          retention-days: 14

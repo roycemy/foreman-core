@@ -2400,7 +2400,11 @@ module.exports = async (req, res) => {
   const path = (req.url || '').split('?')[0].replace(/^\/api/, '').replace(/\/$/, '') || '/';
   let body = req.body; if (typeof body === 'string') { try { body = /application\/x-www-form-urlencoded/.test(req.headers['content-type']||'') ? Object.fromEntries(new URLSearchParams(body)) : JSON.parse(body); } catch { body = {}; } } body = body || {};
   try {
-    if(path==='/authorization/demo'&&req.method==='GET'){res.setHeader('Cache-Control','no-store');return res.json(AUTHZ.demo());}
+    // QA read-only mode: the Explorbot testing browser picks up an alter_qa=1 cookie from /api/qa-mode.
+    // With it, job creation and planning stay open (that is what the QA bot is for) and every other POST is
+    // refused, so autonomous monkey-testing of the live dashboard cannot reach destructive owner controls.
+    if(path==='/qa-mode'&&req.method==='GET'){res.setHeader('Set-Cookie','alter_qa=1; Path=/; Max-Age=86400; SameSite=Lax');res.setHeader('Location','/hq');return res.status(302).end();}
+    if(/\balter_qa=1\b/.test(String(req.headers.cookie||''))&&req.method==='POST'&&path!=='/tasks'&&path!=='/tasks/plan'&&path!=='/track')return res.status(403).json({error:'qa_mode',reason:'QA read-only mode: this control is disabled for the testing bot.'});if(path==='/authorization/demo'&&req.method==='GET'){res.setHeader('Cache-Control','no-store');return res.json(AUTHZ.demo());}
     if(path==='/founding/count'&&req.method==='GET'){res.setHeader('Cache-Control','no-store');await foundingSeats.reconcile();return res.json({taken:await foundingSeats.total(),limit:1000});}
     if(path==='/founding/receipt'&&req.method==='POST'){res.setHeader('Cache-Control','no-store');if(!originOk(req.headers.origin))return res.status(403).json({error:'origin'});const found=await foundingSeats.readReceipt(body.receipt);return found?res.json(found):res.status(404).json({error:'Receipt unavailable'});}
     if(path==='/waitlist/admin')return await waitlistAdmin(req,res);
