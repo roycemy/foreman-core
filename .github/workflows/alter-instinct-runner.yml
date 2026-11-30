@@ -1,7 +1,8 @@
 name: Alter QA Instinct runner
-# The Instinct bot's always-on executor: every 5 minutes (free on this public repo) and whenever the
-# delegation probe files a lead job, it claims QA-prefixed jobs assigned to Instinct and works them
-# (delegating collab parts to the other bots and combining their answers). Never touches non-QA jobs.
+# Always-on executor for Alter bots with a configured gateway key: every 5 minutes (free on this
+# public repo) and whenever the delegation probe files a lead job, it claims QA-prefixed jobs assigned
+# to each bot (delegating collab parts to the other bots and combining their answers). Never touches
+# non-QA jobs. One run handles every configured bot, so parts get answered inside the same run.
 on:
   schedule:
     - cron: '*/5 * * * *'
@@ -25,4 +26,5 @@ jobs:
         env:
           ALTER_QA_KEY: ${{ secrets.ALTER_QA_KEY }}
           ALTER_INSTINCT_KEY: ${{ secrets.ALTER_INSTINCT_KEY }}
+          ALTER_MUSE_KEY: ${{ secrets.ALTER_MUSE_KEY }}
         run: node qa/instinct-runner.cjs
