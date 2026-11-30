@@ -57,6 +57,16 @@ async function api(path, opts) {
   console.log((created ? 'delegated' : 'already open') + ' -> lead ' + lead.name + ' (' + lead.id + ') job ' + job.id + ' [' + job.status + ']');
   console.log('expected collaborators: ' + (others.map(o => o.name).join(', ') || 'none'));
 
+  // Fast path: wake the Instinct auto-claim runner so the lead job is claimed in ~1 min
+  // instead of waiting for its 5-minute cron. Non-fatal.
+  if (process.env.GITHUB_TOKEN) {
+    try {
+      const repo = process.env.GITHUB_REPOSITORY || 'roycemy/foreman-core';
+      const d = await fetch('https://api.github.com/repos/' + repo + '/actions/workflows/alter-instinct-runner.yml/dispatches', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.GITHUB_TOKEN, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' }, body: JSON.stringify({ ref: process.env.GITHUB_REF_NAME || 'main' }) });
+      console.log('instinct runner dispatch: HTTP ' + d.status);
+    } catch (e) { console.log('instinct runner dispatch failed (non-fatal): ' + (e && e.message)); }
+  }
+
   const terminal = new Set(['done', 'failed', 'dismissed']);
   let tasks = first.json.tasks || [];
   let liveAgents = first.json.agents || [];
