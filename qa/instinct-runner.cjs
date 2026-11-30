@@ -59,6 +59,9 @@ const TERMINAL = ['done', 'failed', 'dismissed'];
   // Pass 1: each bot claims/works its own QA queue. Leads file parts but do not wait yet.
   for (const bot of bots) {
     const me = bot.me;
+    // Refetch: an earlier bot's pass in this same run may have just filed jobs for this one.
+    const fresh = await qaApi('/qa-status');
+    if (fresh.status === 200 && fresh.json) tasks = fresh.json.tasks || tasks;
     let task = tasks.find(t => isQa(t) && t.assignee === me.id && t.status === 'running') || null;
     if (!task) {
       const queued = tasks.filter(t => isQa(t) && t.assignee === me.id && t.status === 'queued')
