@@ -401,11 +401,13 @@
     const as = BB.agents().filter(a => a.status !== 'revoked'), dark = as.filter(a => BB.goneDark(a, at));
     const active = as.filter(a => BB.signal(a, at) !== 'inactive'), working = as.filter(a => BB.signal(a, at) === 'working');
     const needs = BB.onYou().filter(i => i.type !== 'dark' && !(i.type === 'email' && i.q.status === 'executed')).length;
+    const stuck = BB.tasks().filter(t => t.stuck === true).length;
     const running = BB.tasks().filter(t => t.status === 'running' && t.assignee && BB.agent(t.assignee) && BB.signal(BB.agent(t.assignee), at) === 'working').length;
     const parts = [];
     if (needs) parts.push(needs + (needs === 1 ? ' needs' : ' need') + ' you');
     if (dark.length) parts.push(dark.length === 1 ? dark[0].name + ' went dark' : dark.length + ' went dark');
-    const calm = !needs && !dark.length;
+    if (stuck) parts.push(stuck === 1 ? '1 job stuck' : stuck + ' jobs stuck');
+    const calm = !needs && !dark.length && !stuck;
     if (calm) parts.push(working.length ? working.length + ' busy' : 'all on track');
     return { total: as.length, active: active.length, working: working.length, dark, needs, running, calm, count: active.length + ' of ' + as.length + ' active', parts, text: active.length + ' of ' + as.length + ' active · ' + parts.join(' · ') };
   };

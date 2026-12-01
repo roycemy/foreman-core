@@ -16,9 +16,15 @@
   const jobAt = t => [t.finishedAt, t.startedAt, t.assignedAt, t.createdAt].filter(Boolean).sort().pop();
   BB.jobStatus = t => {
     if (t.status === 'queued' && !t.assignee) return { cls: 'q', word: t.unrouted ? 'Unrouted' : 'Unassigned' };
-    if (t.status === 'queued') return { cls: 'q', word: 'Queued' };
+    /* truth first: a plan the server flags as stalled, or a queued job whose bot has no proven pickup path, says so */
+    if (t.stuck) return { cls: 'fail', word: 'Stuck: no progress' };
+    if (t.status === 'queued') {
+      const qa = t.assignee && BB.agent(t.assignee);
+      if (t.needsManualRun || (qa && qa.wake && qa.wake.channel === 'email' && qa.wake.verified === false)) return { cls: 'need', word: 'Needs a manual run' };
+      return { cls: 'q', word: 'Queued' };
+    }
     if(t.status==='waiting')return {cls:'q',word:'Waiting for previous part'};
-    if (t.status === 'running') { if (BB.budgetBlock(t)) return { cls: 'need', word: 'Blocked: budget' }; return BB.pendingReqs().some(q => q.taskId === t.id) ? { cls: 'need', word: 'Waiting for you' } : { cls: 'run', word: 'Running' }; }
+    if (t.status === 'running') { if (t.orchestration && t.awaitingPickup) return { cls: 'q', word: 'Waiting for pickup' }; if (BB.budgetBlock(t)) return { cls: 'need', word: 'Blocked: budget' }; return BB.pendingReqs().some(q => q.taskId === t.id) ? { cls: 'need', word: 'Waiting for you' } : { cls: 'run', word: 'Running' }; }
     if (t.status === 'dismissed') return { cls: 'q', word: 'Dismissed' };
     if (t.status === 'done') return { cls: 'done', word: 'Done' };
     if (t.status === 'failed') return { cls: 'fail', word: 'Failed' };
