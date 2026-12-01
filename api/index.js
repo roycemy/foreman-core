@@ -584,7 +584,7 @@ async function newTask(o) { const t = { id: o.id || rid('task'), title: String(o
   // with no second job, list entry, wake or hosted run.
   if (o.id) { if (!await r(['SET', 'fm:task:' + t.id, JSON.stringify(t), 'NX'])) return { ...(await getJ('fm:task:' + t.id)), duplicate: true }; } else await setJ('fm:task:' + t.id, t);
   await r(['LPUSH', 'fm:tasklist', t.id]); await r(['LTRIM', 'fm:tasklist', 0, 59]);
-  if (t.assignee && !o.hold) { const ag = await getJ('fm:agent:' + t.assignee); if (ag && ag.hosted && ag.status === 'active' && !ag.paused) await runHosted(ag, t); else if (ag) await maybeWakeBot(ag, t.id); }
+  if (t.assignee && !o.hold) { const ag = await getJ('fm:agent:' + t.assignee); if (ag && ag.hosted && ag.status === 'active' && !ag.paused) await runHosted(ag, t); else if (ag) await maybeWakeBot(ag, t.id); if (ag && String(ag.providerId || '').toLowerCase() === 'instinct' && autoclaimOn()) await autoclaimInstinctTasks(); } // claim at creation: the woken executor finds it running
   return t; }
 async function listTasks() { const ids = [...await r(['LRANGE', 'fm:tasklist', 0, 29]), ...await r(['LRANGE', 'fm:pilottasks', 0, 99])];for(const id of await r(['SMEMBERS','fm:activePlans'])){const p=await getJ('fm:task:'+id);if(p&&p.orchestration&&p.status==='running')ids.push(id,...p.partIds);}const unique=[...new Set(ids)];if(!unique.length)return [];return (await r(['MGET',...unique.map(i=>'fm:task:'+i)])).filter(Boolean).map(x=>JSON.parse(x)); }
 async function inbox(agent){return (await listTasks()).filter(t=>t.assignee===agent.id||t.createdBy===agent.id);}
@@ -807,6 +807,37 @@ async function reassignAsleepQueuedTasks(claimantId) {
     });
   }
   if (changed) bust();
+}
+/* Autoclaimer (flag-gated, OFF by default): set ALTER_AUTOCLAIM_INSTINCT=1 to let Alter claim the Instinct
+   bot's queued jobs the moment their wake goes out, instead of waiting for a live console to claim them.
+   The claim is stamped claimedBy:'autoclaimer' so pickup provenance stays honest on the record and in the
+   event log; the woken executor still does the work and completes through the gateway. One job at a time,
+   like claimTask. */
+function autoclaimOn(){return !!process.env.ALTER_AUTOCLAIM_INSTINCT;}
+async function autoclaimInstinctTasks(){
+  if (!autoclaimOn()) return { claimed: 0 };
+  const agents = await listAgents();
+  const inst = agents.find(a => String(a.providerId || '').toLowerCase() === 'instinct' && a.status === 'active' && !a.paused);
+  if (!inst) return { claimed: 0 };
+  const tasks = await listTasks();
+  if (tasks.some(t => t.assignee === inst.id && t.status === 'running')) return { claimed: 0 }; // busy: queue waits its turn
+  const cand = tasks.filter(t => !t.orchestration && t.status === 'queued' && t.assignee === inst.id);
+  let claimed = 0;
+  for (const t0 of cand) {
+    await withJobLock(t0.id, async () => {
+      const key = 'fm:task:' + t0.id, raw = await r(['GET', key]), t = raw && JSON.parse(raw);
+      if (!t || t.status !== 'queued' || t.assignee !== inst.id) return;
+      if ((await listTasks()).some(x => x.assignee === inst.id && x.status === 'running')) return;
+      t.status = 'running'; t.startedAt = now(); t.progressAt = t.startedAt; t.claimedAt = t.startedAt;
+      t.claimAttempts = (t.claimAttempts || 0) + 1; t.claimToken = crypto.randomBytes(8).toString('hex');
+      t.claimedBy = 'autoclaimer'; delete t.leaseBrokenAt; delete t.needsAttention;
+      if (await r(['EVAL', AGENT_CAS, 1, key, raw, JSON.stringify(t)]) !== 1) return;
+      claimed++;
+      await event(inst.id, 'task_started', 'Started: ' + t.title + ' (autoclaimed by Alter; the woken executor still does the work)', { kind: 'TASK_STARTED', taskId: t.id });
+    });
+    if (claimed) break;
+  }
+  return { claimed };
 }
 function categorizeText(s) {
   const text = ' ' + String(s || '').toLowerCase() + ' ';
