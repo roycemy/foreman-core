@@ -3,7 +3,7 @@
 // Owner-named bots keep the angle fan-out; a single-ask collab phrase keeps it too. Titles truncate at word boundaries,
 // never mid-word; the receipt headline never claims a queued job "finished", and the lede never repeats the title.
 // In-memory store, no network.
-const fs=require('fs'),vm=require('vm'),assert=require('assert');const src=fs.readFileSync('api/index.js','utf8')+'\nmodule.exports.t={planTaskParts,createTaskParts,refreshTaskParent,claimTask,completeTask,newTask,setJ,getJ,r,listTasks};';const c={require,module:{exports:{}},process:{env:{}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,c);const f=c.module.exports.t;
+const fs=require('fs'),vm=require('vm'),assert=require('assert');const src=fs.readFileSync('api/index.js','utf8')+'\nmodule.exports.t={planTaskParts,createTaskParts,refreshTaskParent,claimTask,completeTask,newTask,setJ,getJ,r,listTasks,combinedPublicResult};';const c={require,module:{exports:{}},process:{env:{}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,c);const f=c.module.exports.t;
 const mk=(id,name,extra)=>f.setJ('fm:agent:'+id,{id,name,status:'active',providerId:id,lastSeen:new Date().toISOString(),pollSec:300,permissions:{},limits:{},...extra}).then(()=>f.r(['SADD','fm:agents',id]));
 c.process.env.ALTER_FANOUT='1';c.process.env.ALTER_FANOUT_INSTINCT='1';
 const BOSTON='Research 5 Boston-area startups that would benefit from a control layer for their AI bots, write a short cold opener for each, and check which ones we could realistically demo to this week';
@@ -37,6 +37,16 @@ const BOSTON='Research 5 Boston-area startups that would benefit from a control 
  await f.completeTask(a2,(await f.claimTask(a2)).id,{result:'two demo-able'});
  const k3=await f.getJ('fm:task:'+kids[3].id);assert.equal(k3.status,'queued','combine released last');
  assert.ok(/five startups/.test(k3.context)&&/five openers/.test(k3.context)&&/two demo-able/.test(k3.context),'combine sees every part result');
+ // 3b. the combined answer: only the combine part's own result, only once it is done (Royce, Dec 1)
+ const parent=out.body.task;
+ assert.equal(f.combinedPublicResult(parent,kids),null,'no combined answer before the combine part finishes');
+ assert.equal(f.combinedPublicResult({id:'x'},kids),null,'non-orchestration job has no combined answer');
+ const a3={id:kids[3].assignee,status:'active'};
+ await f.completeTask(a3,(await f.claimTask(a3)).id,{result:'COMBINED: the one answer'});
+ const doneKids=await Promise.all(parent.partIds.map(id=>f.getJ('fm:task:'+id)));
+ assert.equal(f.combinedPublicResult(parent,doneKids),'COMBINED: the one answer','combined answer is the combine part result');
+ const parentDone=await f.getJ('fm:task:'+parent.id);
+ assert.equal(parentDone.status,'done','plan done after combine');
  // 4. owner-named bots keep the angle fan-out even when the asks are separated
  p=await f.planTaskParts({title:'Grok find the top 5 AI agent tools launched this month, Muse summarize each in one line, Instinct say which overlap with Alter'});
  assert.equal(p.method,'fan-out','named bots stay angles');assert.equal(p.parts.length,4);
