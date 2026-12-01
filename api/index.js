@@ -908,6 +908,25 @@ async function leaseRequeueOrphanedTasks(){const stale=(await listTasks()).filte
   await event(null,'reclaimed','Requeued "'+next.title+'": claimed '+attempts+' time(s) without ever starting. Attempt '+(attempts+1)+' of '+CLAIM_ATTEMPT_MAX+'.',{kind:'WAITING',taskId:next.id});
   if(next.assignee)await maybeWakeBot(next.assignee,{sourceId:next.id});});}
  if(changed)bust();}
+const POLL_LATE_MS=Math.max(60000,parseInt(process.env.ALTER_POLL_LATE_MS,10)||300000);
+// Poll recency: a bot with queued work whose poll path went quiet needs the owner - distinct from the
+// asleep card, which tracks its check-in beats. The hook can die while the bot stays chatty: lastSeen
+// stays fresh, polls stop. One owner event per transition into late; cleared by a fresh poll or an
+// empty queue. Threshold: 5 minutes, or twice the bot's declared cadence when that is longer.
+async function alertLatePollers(){const agents=await listAgents(),tasks=await listTasks();let changed=false;
+ for(const a of agents){if(a.status!=='active'||a.hosted||a.harness||a.paused)continue;
+  const key='fm:pollalert:'+a.id;
+  const queued=tasks.filter(t=>t.assignee===a.id&&t.status==='queued').length;
+  if(!queued){if(await r(['GET',key])){await r(['DEL',key]);}continue;}
+  const lastPoll=await r(['GET','fm:gatewayPoll:'+a.id]);
+  if(!lastPoll)continue;
+  const threshold=Math.max(POLL_LATE_MS,(a.pollSec||0)*2*1000);
+  const lateMs=Date.parse(now())-Date.parse(lastPoll);
+  if(lateMs>threshold){if(await r(['GET',key]))continue;
+   await r(['SET',key,now()]);
+   await event(null,'poll_late',a.name+' has '+queued+' queued job'+(queued===1?'':'s')+' but has not polled for '+Math.round(lateMs/60000)+' min - its wake path may have died. Paste it the run-my-queue message, or check its hook.',{kind:'WAKE'});changed=true;}
+  else if(await r(['GET',key]))await r(['DEL',key]);}
+ if(changed)bust();}
 async function stopTask(id){return withJobLock(id,async()=>{
  const key='fm:task:'+id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t)return {status:404,body:{error:'Job not found'}};
  if(t.orchestration&&t.status==='running'){for(const cid of t.partIds){const ck='fm:task:'+cid,cr=await r(['GET',ck]),child=cr&&JSON.parse(cr);if(child&&['waiting','queued','running'].includes(child.status)){child.status='failed';child.result='Stopped by owner';child.finishedAt=now();await closeJobGrant(child,'Plan stopped by owner');await r(['EVAL',AGENT_CAS,1,ck,cr,JSON.stringify(child)]);}}await r(['SREM','fm:activePlans',id]);} if(!['running','queued'].includes(t.status)||(t.status==='queued'&&!t.assignee))return {status:409,body:{error:'Only a queued or running job with a bot can be stopped. Refresh.'}};
@@ -1923,6 +1942,7 @@ async function fullState() {
   await expireStalledTasks();
   await reassignAsleepQueuedTasks();
   await leaseRequeueOrphanedTasks();
+  await alertLatePollers();
   await reconcileTaskParents();
   await flushDueWakes();
   const agents = await listAgents();
@@ -2025,8 +2045,8 @@ async function mcpCall(agent, name, args) {
   else if (name === 'foreman_report') out = (await reportEvent(agent, args || {}, 'mcp')).body;
   else if(name==='foreman_chat_task')out=(await chatTask(agent,args||{})).body;
   else if(name==='foreman_route_suggestion')out=await routing((args||{}).category||'');
-  else if(name==='foreman_inbox')out={tasks:await inbox(agent)};
-  else if(name==='foreman_queue_probe'){if(agent.status!=='active')out={status:'blocked'};else{await touchAgent(agent);const g=await queueGuidance(agent);out={queued_for_you:g?g.queued_for_you:0,...(g?{next:g.next}:{})};}}
+  else if(name==='foreman_inbox'){await r(['SET','fm:gatewayPoll:'+agent.id,now()]);out={tasks:await inbox(agent)};}
+  else if(name==='foreman_queue_probe'){if(agent.status!=='active')out={status:'blocked'};else{await touchAgent(agent);await r(['SET','fm:gatewayPoll:'+agent.id,now()]);const g=await queueGuidance(agent);out={queued_for_you:g?g.queued_for_you:0,...(g?{next:g.next}:{})};}}
   else if(name==='foreman_teammates')out={bots:await teammates()};
   else if(name==='foreman_read_task'){const task=await taskForAgent(agent,(args||{}).task_id);out=task?{task}:{error:'not found'};}
   else if(name==='alter_broker_request')out=(await brokerRequest(agent,args||{})).body;
