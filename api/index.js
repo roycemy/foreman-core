@@ -552,6 +552,14 @@ async function encryptWakeSecrets(body){
 async function setOwnerWake(agentId, body) {
   const live = await getJ('fm:agent:' + agentId); if (!live || live.status !== 'active') return { status: 404, body: { error: 'Bot not found or not active.' } };
   if (body && body.clear) { delete live.wake; await setJ('fm:agent:' + agentId, live); bust(); return { status: 200, body: { ok: true, cleared: true } }; }
+  if (body && body.verify) { // Owner marks instant wake proven outside the email code flow (e.g. a surrogate hook acceptance).
+    if (!live.wake || live.wake.channel !== 'email') return { status: 400, body: { error: 'No email wake on this bot to verify.' } };
+    if (live.wake.verified) return { status: 200, body: { ok: true, verified: true, already: true } };
+    live.wake.verified = true; live.wake.verifiedAt = now(); delete live.wake.nonce;
+    await setJ('fm:agent:' + agentId, live); bust();
+    await event(agentId, 'wake_sent', 'Wake marked verified by the owner (proven outside the email code flow)', { kind: 'WAKE', presenceOnly: true });
+    return { status: 200, body: { ok: true, verified: true } };
+  }
   if (body && body.mode === 'bearer') {
     let u = null; try { u = new URL(String(body.url || '')); } catch {}
     const tok = String(body.token || '').trim();
