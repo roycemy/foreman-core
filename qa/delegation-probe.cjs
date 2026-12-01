@@ -39,6 +39,9 @@ async function api(path, opts) {
   // Manual leg: a bot with no automatic pickup path (email wake unverified). Its part can only be
   // finished by an owner-run in the bot's own app, so the probe never waits on it and never reads it as a drop.
   const manualLeg = a => !!(a && a.wake && a.wake.channel === 'email' && !a.wake.verified);
+  // Only parts that belong to THIS probe job: titles repeat across hourly cycles, so stale queued
+  // parts from older cycles must neither block the wait nor stand in as a verdict for this one.
+  const thisParts = list => list.filter(t => /^QA collab part/i.test(t.title || '') && Date.parse(t.createdAt || 0) >= Date.parse(job.createdAt || 0));
 
   // Idempotent: reuse an already-open collaboration probe for this window instead of filing a second.
   let job = (first.json.tasks || []).find(t => openStatuses.has(t.status) && /^QA collaboration probe/i.test(t.title));
@@ -74,7 +77,7 @@ async function api(path, opts) {
   let tasks = first.json.tasks || [];
   let liveAgents = first.json.agents || [];
   while (Date.now() - t0 < WINDOW_MIN * 60 * 1000) {
-    const openParts = tasks.filter(t => /^QA collab part/i.test(t.title || ''))
+    const openParts = thisParts(tasks)
       .filter(t => !terminal.has(t.status) && !manualLeg(liveAgents.find(x => x.id === t.assignee)));
     if (terminal.has(job.status) && !openParts.length) break;
     await sleep(POLL_MS);
@@ -87,7 +90,7 @@ async function api(path, opts) {
     console.log('poll ' + new Date().toISOString().slice(11, 19) + ': lead=' + job.status + ' parts=[' + parts.map(p => (p.assignee || '?') + ':' + p.status).join(' ') + ']');
   }
 
-  const parts = tasks.filter(t => /^QA collab part/i.test(t.title || ''));
+  const parts = thisParts(tasks);
   const sec = (a, b) => (a && b) ? Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 1000)) : null;
   const fmt = v => v == null ? '-' : v + 's';
   const timing = [];
