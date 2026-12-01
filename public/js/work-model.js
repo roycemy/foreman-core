@@ -190,7 +190,7 @@
       if (ph === 'notrun' || ph === 'dismissed' || ph === 'unknown') continue;
       if (d.reason === 'approval') items.push({ pri: 1, tone: 'ask', text: 'Waiting for you', task: t.id, at: ms(t.progressAt) || 0 });
       else if (ph === 'running') { const rep = latestReport(t.id, ctx.events, now); const started = ms(t.startedAt), prog = ms(t.progressAt), working = rep || (prog != null && started != null && prog > started + 1000); items.push({ pri: 2, tone: 'work', text: (working ? 'Working on ' : 'Claimed: ') + short(t.title, 34), sub: rep ? '“' + short(rep.text, 48) + '” (bot-reported, ' + agoText(rep.at, now) + ')' : null, task: t.id, at: started || 0 }); }
-      else if (ph === 'queued' && t.assignee) items.push({ pri: 3, tone: 'queue', text: (d.phase === 'waiting' ? "Can't start: " : 'Queued: ') + short(t.title, 34), task: t.id, at: ms(t.assignedAt) || ms(t.createdAt) || 0 });
+      else if (ph === 'queued' && t.assignee) { const manual = t.needsManualRun || (a.wake && a.wake.channel === 'email' && a.wake.verified === false); items.push({ pri: 3, tone: manual ? 'ask' : 'queue', text: (d.phase === 'waiting' ? "Can't start: " : manual ? 'Needs a manual run: ' : 'Queued: ') + short(t.title, 34), task: t.id, at: ms(t.assignedAt) || ms(t.createdAt) || 0 }); }
       else if (ph === 'waiting') items.push({ pri: 3, tone: 'queue', text: 'Waiting: ' + short(t.title, 34), task: t.id, at: ms(t.createdAt) || 0 });
     }
     if (!items.length) return null;
