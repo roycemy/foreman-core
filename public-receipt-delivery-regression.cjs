@@ -12,7 +12,7 @@ const ctx={require,module:{exports:{}},process:{env},global:{},console,fetch:fak
 const H={host:'localhost',origin:'http://localhost'};
 async function call(method,p,body,agent){let out;const r={status(n){this.code=n;return this},json(j){out={code:this.code||200,j};return out},setHeader(){},end(){out={code:this.code||204};return out}};await f.routes({method,headers:H,url:'/api'+p,gatewayKeyAuth:!!agent},r,p.split('?')[0],body||{},agent||null);return out;}
 const SUBJECT='Quarterly numbers for Dana',RECIPIENT='owner@example.com';
-const KEYS=['version','title','summary','template','budgetCents','outcome','elapsedSeconds','reportedModelCostUsd','externalCost','ledgerCents','trackedActions','approvals','steps','provenance'];
+const KEYS=['version','title','summary','template','budgetCents','outcome','combined','elapsedSeconds','reportedModelCostUsd','externalCost','ledgerCents','trackedActions','approvals','steps','provenance']; // combined: the fan-out combine part's result, null for single jobs (added Dec 1)
 (async()=>{await f.als.run({ws:'pub'},async()=>{
  let n=0;
  // one finished job per case: with an email the owner approved (accepted or failed at the provider), or with no email at all
