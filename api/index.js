@@ -880,7 +880,7 @@ async function expireStalledTasks(){await pilotSettleAll();const stale=(await li
   if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
   if(next.assignee)await event(next.assignee,'blocked','Job auto-stopped after 30 minutes without progress: '+next.title,{kind:'BLOCKED',taskId:next.id});});}
  if(changed)bust();}
-const CLAIM_LEASE_MS=Math.max(60000,parseInt(process.env.ALTER_CLAIM_LEASE_MS,10)||300000);
+const CLAIM_LEASE_MS=Math.max(60000,parseInt(process.env.ALTER_CLAIM_LEASE_MS,10)||1800000);
 const CLAIM_ATTEMPT_MAX=3;
 // A claimed job whose bot never started it (no task event since claim, no open work request, claimant gone quiet)
 // is invisible to the 30-minute stall rule, which needs progress to stop. Break the claim: the job requeues a few
