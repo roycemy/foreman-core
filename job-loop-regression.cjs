@@ -18,7 +18,7 @@ const ctx={require,module:{exports:{}},process:{env},global:{},console,fetch:fak
 const H={host:'localhost',origin:'http://localhost'};
 async function call(method,p,body,agent){let out;const r={status(n){this.code=n;return this},json(j){out={code:this.code||200,j};return out},setHeader(){},end(){out={code:this.code||204};return out}};await f.routes({method,headers:H,url:'/api'+p,gatewayKeyAuth:!!agent},r,p.split('?')[0],body||{},agent||null);return out;}
 const mail={to:'owner@example.com',subject:'Weekly summary',text:'Here is the summary you asked for.'};
-(async()=>{await f.als.run({ws:'jobloop'},async()=>{
+(async()=>{await f.als.run({ws:'legacy'},async()=>{ // WAKE_INSTINCT_EMAIL env fallback fires in the legacy workspace only
  const A=(await f.createAgent('Instinct','Ops','instinct',false,{preset:'balanced'})).agent,B=(await f.createAgent('Other','Ops','custom',false,{preset:'balanced'})).agent;
  const live=id=>f.getJ('fm:agent:'+id);
  // ---- assignment persists; only the assignee claims it; a claim is stored, and a retry returns the same job
