@@ -13,6 +13,7 @@ const POLL_MS = 60 * 1000;
 const WINDOW_MIN = Number(process.env.QA_WINDOW_MIN || 16);
 if (!KEY) { console.error('ALTER_QA_KEY missing'); process.exit(2); }
 
+const { partMembership } = require('./part-match.cjs');
 const H = { 'x-alter-qa': KEY, 'Origin': BASE, 'Content-Type': 'application/json' };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const isoZ = d => new Date(d).toISOString().replace('.000Z', 'Z');
@@ -43,18 +44,14 @@ async function api(path, opts) {
   // (runner-filed) or parentId === leadId. A part whose refs point elsewhere is never ours, even inside
   // the time window; overlapping cycles in the same hour cannot bleed into each other's verdicts.
   // Legacy fallback (no refs recorded): title pattern + created at/after the lead.
+  // Only parts that belong to THIS probe job, tagged with how membership was established:
+  // '_via: ref' (clientRef/parentId proof) or '_via: legacy' (inferred: newest lead at/before the part).
+  // Inferred membership is never treated as proven in per-bot verdicts.
   const allJobs = list => list.filter(t => /^QA collaboration probe/i.test(String(t && t.title || '')));
-  const partOfThisJob = (t, jobs) => {
-    if (!/^QA collab part/i.test(String(t && t.title || ''))) return false;
-    if (t.clientRef) return String(t.clientRef).indexOf('qa-part-' + job.id + '-') === 0;
-    if (t.parentId) return t.parentId === job.id;
-    // No refs recorded: the part belongs to the newest lead created at/before it, so a later
-    // cycle's legacy parts never leak into this job's verdicts.
-    const tc = Date.parse(t.createdAt || 0);
-    const owner = jobs.filter(j => Date.parse(j.createdAt || 0) <= tc).sort((x, y) => Date.parse(y.createdAt) - Date.parse(x.createdAt))[0];
-    return !!owner && owner.id === job.id;
+  const thisParts = list => {
+    const jobs = allJobs(list);
+    return list.map(t => ({ t, via: partMembership(t, job, jobs) })).filter(x => x.via).map(x => Object.assign({}, x.t, { _via: x.via }));
   };
-  const thisParts = list => { const jobs = allJobs(list); return list.filter(t => partOfThisJob(t, jobs)); };
 
   // Idempotent: reuse an already-open collaboration probe for this window instead of filing a second.
   let job = (first.json.tasks || []).find(t => openStatuses.has(t.status) && /^QA collaboration probe/i.test(t.title));
@@ -131,6 +128,8 @@ async function api(path, opts) {
     if (!p) {
       if (terminal.has(job.status) && job.status === 'done') { verdict = 'NOT-DELEGATED'; detail = 'lead finished without giving this bot a part'; }
       else { verdict = 'NO-PART-YET'; detail = 'no sub-job appeared for this bot inside the window'; }
+    } else if (p._via === 'legacy') {
+      verdict = 'UNCERTAIN'; detail = 'no clientRef/parentId ties this part to the probe job; membership inferred (newest prior lead). Part ' + p.status + (p.status === 'done' && p.result ? ': ' + String(p.result).slice(0, 80) : '') + ' - not counted for or against the bot';
     } else if (p.assignee && p.assignee !== a.id) {
       const who = (liveAgents.find(x => x.id === p.assignee) || {}).name || p.assignee;
       verdict = 'REASSIGNED'; detail = 'server handed this part to ' + who + ' (' + p.status + (p.status === 'done' ? ': ' + String(p.result || '').slice(0, 80) : '') + ') - ' + a.name + ' never ran it';
@@ -159,7 +158,7 @@ async function api(path, opts) {
   md += '| Bot | Connected | Task | Verdict | Detail |\n|---|---|---|---|---|\n';
   for (const l of lines) md += '| ' + [l.bot, l.connected, l.task, l.verdict, (l.detail || '').replace(/\|/g, '/')].join(' | ') + ' |\n';
   md += '\nOne job was filed to the lead (' + lead.name + '); the brief required delegating a "QA collab part" sub-job to every other active bot and combining their answers. ' +
-    'Verdicts: OK = claimed and finished. NOT-DELEGATED = lead finished but left this bot out. MANUAL = no automatic pickup path (email wake unverified); queued for a manual run in the bot app - expected, not a drop. REASSIGNED = the server handed the part to another bot (sleeper reassignment); that bot executed it - the named bot never ran it. AWAITING-PICKUP = queued for a bot with no instant wake. DROP = should have picked up but did not. ' +
+    'Verdicts: OK = claimed and finished. NOT-DELEGATED = lead finished but left this bot out. MANUAL = no automatic pickup path (email wake unverified); queued for a manual run in the bot app - expected, not a drop. REASSIGNED = the server handed the part to another bot (sleeper reassignment); that bot executed it - the named bot never ran it. UNCERTAIN = the part has no ref tying it to this probe job; membership is only inferred, so it counts for neither side. AWAITING-PICKUP = queued for a bot with no instant wake. DROP = should have picked up but did not. ' +
     'Window: ' + WINDOW_MIN + ' min. Parts finished: ' + finishedParts + '/' + others.length + '.\n';
   md += '\n## Timing per step\n\n| Step | Span | Seconds |\n|---|---|---|\n';
   for (const t of timing) md += '| ' + t.stage + ' | ' + t.detail + ' | ' + fmt(t.secs) + ' |\n';
