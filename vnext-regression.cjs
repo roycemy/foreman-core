@@ -65,7 +65,7 @@ async function pubGet(path){let out;const res={headers:{},setHeader(k,v){this.he
  assert.equal((await call('POST','/public-receipts/review',{...draft,budgetCents:-1})).code,400);
  // the reviewed snapshot is allowlisted: no bot names, child titles, step notes, raw results, params or IDs
  const rv=await call('POST','/public-receipts/review',{...draft,budgetCents:84});assert.equal(rv.code,200,JSON.stringify(rv.j));const snap=rv.j.snapshot,sj=JSON.stringify(snap);
- assert.deepEqual(Object.keys(snap),['version','title','summary','template','budgetCents','outcome','elapsedSeconds','reportedModelCostUsd','externalCost','ledgerCents','trackedActions','approvals','steps','provenance']);
+ assert.deepEqual(Object.keys(snap),['version','title','summary','template','budgetCents','outcome','combined','elapsedSeconds','reportedModelCostUsd','externalCost','ledgerCents','trackedActions','approvals','steps','provenance']);
  for(const leak of ['Bot','Other','Acme','acme','Secret','secret','RAW RESULT','jane@','/home/','brief.md','web.fetch','work.handoff','task_','agent_','req_','rcpt_','Opened','http'])assert.ok(!sj.includes(leak),'public snapshot leaks '+leak);
  for(const s of snap.steps){assert.deepEqual(Object.keys(s).filter(k=>!['at','code','n'].includes(k)),[]);assert.ok(['assigned','claimed','actions','approved','denied','blocked','handoff','part_done','delivered','stopped'].includes(s.code));}
  assert.ok(snap.steps.some(s=>s.code==='handoff'));assert.equal(snap.reportedModelCostUsd,0.84);assert.equal(snap.externalCost,null);assert.equal(snap.budgetCents,84);
