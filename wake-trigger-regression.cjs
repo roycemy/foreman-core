@@ -20,7 +20,7 @@ const ctx={require,module:{exports:{}},process:{env:{RESEND_API_KEY:'test-key',W
 vm.runInNewContext(src,ctx);const f=ctx.module.exports.t;
 const inst=id=>({id,name:'Instinct '+id,providerId:'instinct',status:'active',paused:false,createdAt:'2026-10-19',limits:{perActionCents:10,dailyCents:50}});
 const grok=id=>({id,name:'Grok '+id,providerId:'grok',status:'active',paused:false,createdAt:'2026-10-19',limits:{perActionCents:10,dailyCents:50}});
-(async()=>{await f.als.run({ws:'t'},async()=>{
+(async()=>{await f.als.run({ws:'legacy'},async()=>{ // env-fallback wakes (WAKE_*_EMAIL, Grok slack/github) are legacy-workspace only; declared targets work in any workspace
  // 1. queue to an Instinct bot with a sender configured: exactly one trigger email, content-free
  await f.setJ('fm:agent:i1',inst('i1'));
  const t1=await f.newTask({title:'Secret memo about Q4',assignee:'i1'});
