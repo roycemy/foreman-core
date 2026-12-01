@@ -3,6 +3,8 @@
 // answer. Sequential plans and named-segment plans are unchanged. In-memory store, no network.
 const fs=require('fs'),vm=require('vm'),assert=require('assert');const src=fs.readFileSync('api/index.js','utf8')+'\nmodule.exports.t={planTaskParts,createTaskParts,refreshTaskParent,claimTask,completeTask,stopTask,jobDetail,reconcileTaskParents,newTask,setJ,getJ,r,listTasks};';const c={require,module:{exports:{}},process:{env:{}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,c);const f=c.module.exports.t;
 const mk=(id,name,extra)=>f.setJ('fm:agent:'+id,{id,name,status:'active',providerId:id,lastSeen:new Date().toISOString(),pollSec:300,permissions:{},limits:{},...extra}).then(()=>f.r(['SADD','fm:agents',id]));
+// tests 1-11 exercise fan-out with the feature flag on and Instinct included; the default-off gates are tested at the end.
+c.process.env.ALTER_FANOUT='1';c.process.env.ALTER_FANOUT_INSTINCT='1';
 (async()=>{
  await mk('i','Instinct');await mk('m','Muse');await mk('g','Grok Bot');
  // 1. @-mentioned bots fan out in mention order; planning is read-only.
@@ -79,5 +81,23 @@ const mk=(id,name,extra)=>f.setJ('fm:agent:'+id,{id,name,status:'active',provide
  await mk('x','Xtra Bot');
  const cap=await f.planTaskParts({title:'@Muse @Instinct @Grok @Xtra all together now'});
  assert.equal(cap.method,'fan-out');assert.equal(cap.parts.length,4,'three targets plus combining part');
- console.log('PASS fan-out parts: @mentions fan out in parallel, combining part waits for every answer, failure stops honestly, phrases target all bots, sequential and single-name paths unchanged, validation and wake flags hold; no network.');
+ // 12. Default gates: fan-out is off without ALTER_FANOUT, and Instinct sits out until ALTER_FANOUT_INSTINCT=1; the plan says so.
+ delete c.process.env.ALTER_FANOUT;delete c.process.env.ALTER_FANOUT_INSTINCT;
+ const off=await f.planTaskParts({title:'@Muse @Grok work on this: scan three competitors'});
+ assert.notEqual(off.method,'fan-out','fan-out is off by default even with two named bots');
+ const offp=await f.planTaskParts({title:'Draft a launch post - everyone'});
+ assert.notEqual(offp.method,'fan-out','collaborative phrase does not fan out while the flag is off');
+ c.process.env.ALTER_FANOUT='1';
+ const gated=await f.planTaskParts({title:'@Muse @Instinct work on this: scan three competitors'});
+ assert.notEqual(gated.method,'fan-out','named Instinct excluded by default leaves one target, no fan-out');
+ const gp=await f.planTaskParts({title:'Draft a launch post - everyone'});
+ assert.equal(gp.method,'fan-out');const gpIds=gp.parts.slice(0,-1).map(x=>x.assignee).sort();
+ assert(!gpIds.includes('i'),'phrase fan-out excludes Instinct by default');assert(gpIds.includes('m')&&gpIds.length>=2,'other bots still fan out');
+ assert(gp.note.includes('sits out of fan-out by default'),'exclusion is surfaced on the plan');
+ const direct=await f.planTaskParts({title:'Instinct: audit the auth flow. Muse: draft the post.'});
+ assert.equal(direct.method,'explicit-steps');assert.equal(direct.parts[0].assignee,'i','named Instinct segment is not gated');
+ c.process.env.ALTER_FANOUT_INSTINCT='1';
+ const un=await f.planTaskParts({title:'Draft a launch post - everyone'});
+ assert(un.parts.slice(0,-1).some(x=>x.assignee==='i'),'ALTER_FANOUT_INSTINCT=1 re-includes Instinct');
+ console.log('PASS fan-out parts: @mentions fan out in parallel, combining part waits for every answer, failure stops honestly, phrases target all bots, sequential and single-name paths unchanged, validation and wake flags hold, fan-out flag-gated default off and Instinct gated out by default; no network.');
 })().catch(e=>{console.error(e);process.exit(1)});
