@@ -683,9 +683,26 @@ async function createTaskParts(body,clientRef){const parts=body.parts;if(!Array.
  const parent=await newTask({...(clientRef?{id:clientRef}:{}),title:body.title,brief:body.brief,hold:true});if(parent.duplicate)return {status:200,body:{task:parent,duplicate:true}};parent.orchestration=true;parent.status='waiting';parent.startedAt=now();parent.partIds=[];await setJ('fm:task:'+parent.id,parent);
  for(let i=0;i<parts.length;i++){const p=parts[i],t=await newTask({title:p.title,brief:'Part '+(i+1)+' of '+parts.length+'. Only do this part. Original request: '+String(body.title||'')+'\n'+String(body.brief||''),parentId:parent.id,assignee:p.assignee||null,category:p.category,context:'Part of: '+body.title,hold:true});t.partIndex=i;t.dependsOn=i?parent.partIds[i-1]:null;t.status='waiting';t.assignedBy='owner';if(p.needsManualRun)t.needsManualRun=true;await setJ('fm:task:'+t.id,t);parent.partIds.push(t.id);}
  parent.status='running';await setJ('fm:task:'+parent.id,parent);await r(['SADD','fm:activePlans',parent.id]);bust();const first=await getJ('fm:task:'+parent.partIds[0]);first.status='queued';await setJ('fm:task:'+first.id,first);if(first.assignee){const a=await getJ('fm:agent:'+first.assignee);if(a)await maybeWakeBot(a,first.id);}return {status:200,body:{task:parent,parts:await Promise.all(parent.partIds.map(id=>getJ('fm:task:'+id)))}};}
+/* Owner completion notice: email the deployment-configured owner inbox when the owner's own
+   job or plan reaches a terminal state. Title and outcome only - the result stays in Alter.
+   Off unless OWNER_NOTIFY_EMAIL is configured; one notice per job; failures are recorded. */
+async function notifyOwnerCompletion(taskId, state) {
+  const t = await getJ('fm:task:' + taskId);
+  const note = ownerCompletionNotice(t, state, process.env.OWNER_NOTIFY_EMAIL || '');
+  if (!note) return { skipped: true };
+  let ok = false, status = 0, err = '';
+  try {
+    const resp = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { authorization: 'Bearer ' + process.env.RESEND_API_KEY, 'content-type': 'application/json', 'idempotency-key': 'owner-notify:' + t.id + ':' + state }, body: JSON.stringify({ from: process.env.WAKE_EMAIL_FROM, to: [note.to], subject: note.subject, text: note.text }) });
+    ok = resp.ok; status = resp.status; if (!ok) err = 'resend_status_' + status;
+  } catch (e) { err = String((e && e.message) || e).slice(0, 200); }
+  const fresh = await getJ('fm:task:' + t.id);
+  if (fresh && !fresh.ownerNotifiedAt) { fresh.ownerNotifiedAt = now(); fresh.ownerNotify = { at: fresh.ownerNotifiedAt, status: ok ? 'sent' : 'failed', httpStatus: status || undefined, error: err || undefined }; await setJ('fm:task:' + fresh.id, fresh); }
+  await event(t.assignee || 'owner', 'owner_notify', (ok ? 'Owner notified: ' : 'Owner notification failed: ') + t.title, { kind: 'OWNER_NOTIFY', taskId: t.id, outcome: ok ? 'sent' : 'failed' });
+  return { sent: ok };
+}
 async function refreshTaskParent(id){return withJobLock(id,async()=>{const p=await getJ('fm:task:'+id);if(!p?.orchestration||p.status!=='running')return;const parts=await Promise.all(p.partIds.map(id=>getJ('fm:task:'+id)));if(parts.some(t=>!t))return;const killed=!!await r(['GET','fm:kill']);for(let i=1;i<parts.length;i++)if(!killed&&!parts.some(x=>['failed','dismissed'].includes(x.status))&&parts[i].status==='waiting'&&parts[i-1].status==='done'){const t=parts[i],raw=JSON.stringify(t);t.status='queued';t.context=('Previous completed part: '+parts[i-1].title+'\n'+parts[i-1].result).slice(0,4000);if(await r(['EVAL',AGENT_CAS,1,'fm:task:'+t.id,raw,JSON.stringify(t)])!==1)return;if(t.assignee){const a=await getJ('fm:agent:'+t.assignee);if(a)await maybeWakeBot(a,t.id);}}
  const failed=parts.some(t=>['failed','dismissed'].includes(t.status));if(failed){for(const t of parts)if(t.status==='waiting'){t.status='failed';t.notRun=true;t.result='Not run: an earlier part stopped.';t.finishedAt=now();await setJ('fm:task:'+t.id,t);}}
- const terminal=parts.every(t=>['done','failed','dismissed'].includes(t.status));const stateKey=parts.map(t=>t.id+':'+t.status+':'+(t.finishedAt||'')).join('|');if(p.partsState===stateKey)return;p.partsState=stateKey;p.status=terminal?(failed?'failed':'done'):'running';p.progressAt=now();p.result=parts.filter(t=>t.result).map(t=>'Part '+(t.partIndex+1)+': '+t.title+' ['+t.status+']\n'+t.result).join('\n\n').slice(0,4000);if(terminal){p.finishedAt=now();await r(['SREM','fm:activePlans',id]);}await setJ('fm:task:'+id,p);bust();});}
+ const terminal=parts.every(t=>['done','failed','dismissed'].includes(t.status));const stateKey=parts.map(t=>t.id+':'+t.status+':'+(t.finishedAt||'')).join('|');if(p.partsState===stateKey)return;p.partsState=stateKey;p.status=terminal?(failed?'failed':'done'):'running';p.progressAt=now();p.result=parts.filter(t=>t.result).map(t=>'Part '+(t.partIndex+1)+': '+t.title+' ['+t.status+']\n'+t.result).join('\n\n').slice(0,4000);if(terminal){p.finishedAt=now();await r(['SREM','fm:activePlans',id]);}await setJ('fm:task:'+id,p);bust();if(terminal)await notifyOwnerCompletion(id,failed?'failed':'done');});}
 const ASLEEP_FALLBACK_MAX = 3;
 /* Queued-job fallback sweep: an auto-routed queued job whose bot missed two of its own check-in beats -
    or keeps checking in without ever claiming it, with nothing running - moves to the next best awake bot
@@ -1295,6 +1312,7 @@ async function completeTaskUnlocked(agent, id, body) { const raw=await r(['GET',
   if(t.createdBy&&t.createdBy!==agent.id&&t.createdBy!=='owner')await event(t.createdBy,failed?'failed':'completed','Delegate '+(failed?'failed: ':'finished: ')+t.title,{kind:failed?'FAILED':'COMPLETED',taskId:t.id,fromAgentId:agent.id});
   if(t.parentId){const p=await getJ('fm:task:' + t.parentId);if(p&&p.assignee)await event(p.assignee,'result_returned','Delegate '+(failed?'failed: ':'result ready: ')+t.title,{kind:'WAITING',taskId:p.id,childTaskId:t.id,fromAgentId:agent.id});}
   if(t.parentId)await refreshTaskParent(t.parentId);
+  if(!t.parentId)await notifyOwnerCompletion(t.id,failed?'failed':'done');
   const g=await queueGuidance(agent);
   return { status: 200, body: { task: t, ...(g||{}) } }; }
 // Read-only, bot-scoped notifications. No task claim, presence update or external delivery.
@@ -2373,6 +2391,7 @@ async function runnerRoutes(req,res,path,body){
 // ---------- bot link: one onboarding + stay-connected flow for Instinct, Grok and Muse ----------
 // The link key works on POST /api/link/call only (echo, and act routed through gatewayAct policy). Not on /api/mcp or the runner.
 const BL=(()=>{try{return require('./bot-link.js')}catch{return require('./api/bot-link.js')}})(); // vm-loaded tests resolve from repo root
+const { ownerCompletionNotice }=(()=>{try{return require('./owner-notify.cjs')}catch{return require('./api/owner-notify.cjs')}})(); // same dual-path load as bot-link
 const blStore={get:k=>r(['GET',k]),cas:(k,expected,next)=>r(['EVAL',BOTLINK_CAS,1,k,expected,next]),
  add:async(k,v,ms)=>!!(await r(ms?['SET',k,v,'NX','PX',String(ms)]:['SET',k,v,'NX'])),put:(k,v,ms)=>r(ms?['SET',k,v,'PX',String(ms)]:['SET',k,v]),
  incr:k=>r(['INCRBY',k,1]),sadd:(k,v)=>r(['SADD',k,v]),smembers:k=>r(['SMEMBERS',k])};
