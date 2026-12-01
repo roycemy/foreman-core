@@ -59,6 +59,10 @@ const TERMINAL = ['done', 'failed', 'dismissed'];
   if (st.status !== 200) { console.error('qa-status failed:', st.status, st.text); process.exit(2); }
   let tasks = st.json.tasks || [];
   const agents = (st.json.agents || []).filter(a => a.status === 'active' && !a.paused);
+  // Manual-only bots: no automatic pickup path (email wake unverified) or denied from stand-in claims.
+  // The lead never waits on their parts and reports them as needing a manual run, not a drop.
+  const manualIds = new Set(agents.filter(a => a.wake && a.wake.channel === 'email' && !a.wake.verified).map(a => a.id));
+  for (const id of BOT_DENY) manualIds.add(id);
   let pendingLead = null; // { bot, task }
 
   // Pass 1: each bot claims/works its own QA queue. Leads file parts but do not wait yet.
@@ -123,13 +127,14 @@ const TERMINAL = ['done', 'failed', 'dismissed'];
     if (poll.status !== 200) continue;
     tasks = poll.json.tasks || [];
     const parts = othersAll.map(o => partFor(o, tasks)).filter(Boolean);
-    open = othersAll.some(o => { const p = partFor(o, tasks); return !p || !TERMINAL.includes(p.status); });
+    open = othersAll.some(o => { if (manualIds.has(o.id)) return false; const p = partFor(o, tasks); return !p || !TERMINAL.includes(p.status); });
     console.log('waiting on parts: [' + parts.map(p => (p.assignee || '?') + ':' + p.status).join(' ') + ']');
   }
   const lines = othersAll.map(o => {
     const p = partFor(o, tasks);
-    if (!p) return o.name + ': no part job could be filed';
+    if (!p) return o.name + (manualIds.has(o.id) ? ': no automatic pickup path; no part filed - requires a manual run' : ': no part job could be filed');
     const who = p.assignee === o.id ? '' : ' (picked up by ' + ((agents.find(a => a.id === p.assignee) || {}).name || p.assignee) + ' after reassignment)';
+    if (p.status !== 'done' && manualIds.has(o.id)) return o.name + ': requires a manual run (no automatic pickup path; part ' + p.status + ') - not a drop';
     return o.name + ': ' + (p.status === 'done' ? 'answered (' + String(p.result || '').slice(0, 80) + ')' + who : 'did not finish (' + p.status + ')' + who);
   });
   const result = ('QA collaboration probe combined result. Lead ' + me.name + ' delegated to ' + othersAll.length + ' bot(s). ' + lines.join(' | ')).slice(0, 3900);
