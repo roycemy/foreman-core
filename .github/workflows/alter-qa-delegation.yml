@@ -16,6 +16,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Part-matching regression test
+        run: node qa/part-match.test.cjs
       - name: Probe bot delegation end to end
         env:
           ALTER_QA_KEY: ${{ secrets.ALTER_QA_KEY }}
