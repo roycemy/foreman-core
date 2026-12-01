@@ -17,6 +17,10 @@ const BASE = process.env.QA_BASE || 'https://www.alterhq.app';
 const QA_KEY = process.env.ALTER_QA_KEY || '';
 const PART_WAIT_MIN = Number(process.env.QA_PART_WAIT_MIN || 26);
 const BOT_ENVS = ['ALTER_INSTINCT_KEY', 'ALTER_MUSE_KEY'];
+/* Stand-in honesty: never claim under a bot whose real client has no working pickup path.
+   Muse's client declines every automatic pickup form and its wake email was never verified,
+   so claims under its key only fake aliveness on the Floor. Override with QA_DENY_BOTS=''. */
+const BOT_DENY = (process.env.QA_DENY_BOTS === undefined ? 'agent_a8e61fcbfe' : process.env.QA_DENY_BOTS).split(',').map(s => s.trim()).filter(Boolean);
 if (!QA_KEY) { console.error('ALTER_QA_KEY missing'); process.exit(2); }
 
 const QA_H = { 'x-alter-qa': QA_KEY, 'Origin': BASE, 'Content-Type': 'application/json' };
@@ -45,6 +49,7 @@ const TERMINAL = ['done', 'failed', 'dismissed'];
     if (meRes.status !== 200 || !meRes.json || !meRes.json.agent) {
       console.log(env + ' auth failed (' + meRes.status + '); skipping that bot.'); continue;
     }
+    if (BOT_DENY.includes(meRes.json.agent.id)) { console.log(meRes.json.agent.name + ' (' + meRes.json.agent.id + ') excluded from stand-in QA claims (QA_DENY_BOTS); its queue is left for its real client or a manual run.'); continue; }
     bots.push({ env, me: meRes.json.agent, H });
     console.log('connected as ' + meRes.json.agent.name + ' (' + meRes.json.agent.id + ') via ' + env);
   }
