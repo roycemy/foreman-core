@@ -458,8 +458,22 @@ async function flushDueWakes() {
       if (await r(['EVAL', AGENT_CAS, 1, k, leased, JSON.stringify({ ...due, attempts, dueAt: next })]) === 1) scheduleWakeFlush(next);
     });
   }
+  const nids = (await r(['SMEMBERS', 'gl:ownerNotifyRetry'])) || [];
+  for (const nid of nids) {
+    const nk = 'gl:ownerNotifyDue:' + nid, nraw = await r(['GET', nk]), ndue = nraw && JSON.parse(nraw);
+    const ndone = async () => { await r(['DEL', nk]); await r(['SREM', 'gl:ownerNotifyRetry', nid]); };
+    if (!ndue) { await r(['SREM', 'gl:ownerNotifyRetry', nid]); continue; }
+    if (ndue.dueAt > Date.now()) continue;
+    const nleased = JSON.stringify({ ...ndue, leasedAt: Date.now() });
+    if (await r(['EVAL', AGENT_CAS, 1, nk, nraw, nleased]) !== 1) continue; // one flusher per due notice
+    const nt = await getJ('fm:task:' + nid);
+    if (!nt || nt.ownerNotifiedAt) { await ndone(); continue; }
+    const out = await attemptOwnerNotify(nt, ndue.state);
+    if (out.sent || out.skipped || (((nt.ownerNotify && nt.ownerNotify.attempts) || 0) >= OWNER_NOTIFY_MAX_ATTEMPTS)) await ndone();
+  }
   return { sent, pending };
 }
+
 async function maybeWakeBot(a, jobId, opts) {
   const eventId = opts && opts.eventId;
   if (!a || a.status !== 'active' || a.paused || a.hosted) return { skipped: 'bot_unavailable' };
@@ -683,22 +697,47 @@ async function createTaskParts(body,clientRef){const parts=body.parts;if(!Array.
  const parent=await newTask({...(clientRef?{id:clientRef}:{}),title:body.title,brief:body.brief,hold:true});if(parent.duplicate)return {status:200,body:{task:parent,duplicate:true}};parent.orchestration=true;parent.status='waiting';parent.startedAt=now();parent.partIds=[];await setJ('fm:task:'+parent.id,parent);
  for(let i=0;i<parts.length;i++){const p=parts[i],t=await newTask({title:p.title,brief:'Part '+(i+1)+' of '+parts.length+'. Only do this part. Original request: '+String(body.title||'')+'\n'+String(body.brief||''),parentId:parent.id,assignee:p.assignee||null,category:p.category,context:'Part of: '+body.title,hold:true});t.partIndex=i;t.dependsOn=i?parent.partIds[i-1]:null;t.status='waiting';t.assignedBy='owner';if(p.needsManualRun)t.needsManualRun=true;await setJ('fm:task:'+t.id,t);parent.partIds.push(t.id);}
  parent.status='running';await setJ('fm:task:'+parent.id,parent);await r(['SADD','fm:activePlans',parent.id]);bust();const first=await getJ('fm:task:'+parent.partIds[0]);first.status='queued';await setJ('fm:task:'+first.id,first);if(first.assignee){const a=await getJ('fm:agent:'+first.assignee);if(a)await maybeWakeBot(a,first.id);}return {status:200,body:{task:parent,parts:await Promise.all(parent.partIds.map(id=>getJ('fm:task:'+id)))}};}
-/* Owner completion notice: email the deployment-configured owner inbox when the owner's own
-   job or plan reaches a terminal state. Title and outcome only - the result stays in Alter.
-   Off unless OWNER_NOTIFY_EMAIL is configured; one notice per job; failures are recorded. */
-async function notifyOwnerCompletion(taskId, state) {
-  const t = await getJ('fm:task:' + taskId);
-  const note = ownerCompletionNotice(t, state, process.env.OWNER_NOTIFY_EMAIL || '');
+/* Owner completion notice: email the owner whose own job or plan reached a terminal state.
+   Title and outcome only - the result stays in Alter. Destination resolves per task owner
+   from OWNER_NOTIFY_EMAILS (or bare-address OWNER_NOTIFY_EMAIL for the "owner" key only);
+   unset = off. Only a successful send settles the job (ownerNotifiedAt); a failure is
+   recorded and retried by the flushDueWakes sweep, and never changes task completion. */
+const OWNER_NOTIFY_MAX_ATTEMPTS = 3;
+async function attemptOwnerNotify(t, state) {
+  if (!t || t.ownerNotifiedAt) return { skipped: true };
+  const dest = resolveOwnerDest(t, process.env.OWNER_NOTIFY_EMAILS || process.env.OWNER_NOTIFY_EMAIL || '');
+  const attempts = ((t.ownerNotify && t.ownerNotify.attempts) || 0) + 1;
+  if (!dest) { // off or no inbox for this owner: settled silently, never queued for retry
+    if (!t.ownerNotifiedAt) { t.ownerNotifiedAt = now(); t.ownerNotify = { at: t.ownerNotifiedAt, status: 'disabled' }; await setJ('fm:task:' + t.id, t); }
+    return { skipped: true };
+  }
+  const note = ownerCompletionNotice(t, state, dest);
   if (!note) return { skipped: true };
   let ok = false, status = 0, err = '';
   try {
-    const resp = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { authorization: 'Bearer ' + process.env.RESEND_API_KEY, 'content-type': 'application/json', 'idempotency-key': 'owner-notify:' + t.id + ':' + state }, body: JSON.stringify({ from: process.env.WAKE_EMAIL_FROM, to: [note.to], subject: note.subject, text: note.text }) });
+    const resp = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { authorization: 'Bearer ' + process.env.RESEND_API_KEY, 'content-type': 'application/json', 'idempotency-key': 'owner-notify:' + t.id + ':' + state + ':' + attempts }, body: JSON.stringify({ from: process.env.WAKE_EMAIL_FROM, to: [note.to], subject: note.subject, text: note.text }) });
     ok = resp.ok; status = resp.status; if (!ok) err = 'resend_status_' + status;
   } catch (e) { err = String((e && e.message) || e).slice(0, 200); }
   const fresh = await getJ('fm:task:' + t.id);
-  if (fresh && !fresh.ownerNotifiedAt) { fresh.ownerNotifiedAt = now(); fresh.ownerNotify = { at: fresh.ownerNotifiedAt, status: ok ? 'sent' : 'failed', httpStatus: status || undefined, error: err || undefined }; await setJ('fm:task:' + fresh.id, fresh); }
+  const rec = { at: now(), status: ok ? 'sent' : 'failed', attempts, httpStatus: status || undefined, error: err || undefined };
+  if (fresh && !fresh.ownerNotifiedAt) {
+    if (ok) fresh.ownerNotifiedAt = rec.at; // only a successful send settles the job; failure leaves it retryable
+    fresh.ownerNotify = rec; await setJ('fm:task:' + fresh.id, fresh);
+  }
   await event(t.assignee || 'owner', 'owner_notify', (ok ? 'Owner notified: ' : 'Owner notification failed: ') + t.title, { kind: 'OWNER_NOTIFY', taskId: t.id, outcome: ok ? 'sent' : 'failed' });
+  if (!ok && attempts < OWNER_NOTIFY_MAX_ATTEMPTS) {
+    const dueAt = Date.now() + 60000 * attempts;
+    await setJ('gl:ownerNotifyDue:' + t.id, { taskId: t.id, state, dueAt });
+    await r(['SADD', 'gl:ownerNotifyRetry', t.id]);
+    scheduleWakeFlush(dueAt);
+  }
   return { sent: ok };
+}
+async function notifyOwnerCompletion(taskId, state) {
+  try {
+    const t = await getJ('fm:task:' + taskId);
+    return await attemptOwnerNotify(t, state);
+  } catch (e) { return { error: String((e && e.message) || e).slice(0, 200) }; } // a notification problem never breaks completion
 }
 async function refreshTaskParent(id){return withJobLock(id,async()=>{const p=await getJ('fm:task:'+id);if(!p?.orchestration||p.status!=='running')return;const parts=await Promise.all(p.partIds.map(id=>getJ('fm:task:'+id)));if(parts.some(t=>!t))return;const killed=!!await r(['GET','fm:kill']);for(let i=1;i<parts.length;i++)if(!killed&&!parts.some(x=>['failed','dismissed'].includes(x.status))&&parts[i].status==='waiting'&&parts[i-1].status==='done'){const t=parts[i],raw=JSON.stringify(t);t.status='queued';t.context=('Previous completed part: '+parts[i-1].title+'\n'+parts[i-1].result).slice(0,4000);if(await r(['EVAL',AGENT_CAS,1,'fm:task:'+t.id,raw,JSON.stringify(t)])!==1)return;if(t.assignee){const a=await getJ('fm:agent:'+t.assignee);if(a)await maybeWakeBot(a,t.id);}}
  const failed=parts.some(t=>['failed','dismissed'].includes(t.status));if(failed){for(const t of parts)if(t.status==='waiting'){t.status='failed';t.notRun=true;t.result='Not run: an earlier part stopped.';t.finishedAt=now();await setJ('fm:task:'+t.id,t);}}
@@ -2391,7 +2430,7 @@ async function runnerRoutes(req,res,path,body){
 // ---------- bot link: one onboarding + stay-connected flow for Instinct, Grok and Muse ----------
 // The link key works on POST /api/link/call only (echo, and act routed through gatewayAct policy). Not on /api/mcp or the runner.
 const BL=(()=>{try{return require('./bot-link.js')}catch{return require('./api/bot-link.js')}})(); // vm-loaded tests resolve from repo root
-const { ownerCompletionNotice }=(()=>{try{return require('./owner-notify.cjs')}catch{return require('./api/owner-notify.cjs')}})(); // same dual-path load as bot-link
+const { ownerCompletionNotice, resolveOwnerDest }=(()=>{try{return require('./owner-notify.cjs')}catch{return require('./api/owner-notify.cjs')}})(); // same dual-path load as bot-link
 const blStore={get:k=>r(['GET',k]),cas:(k,expected,next)=>r(['EVAL',BOTLINK_CAS,1,k,expected,next]),
  add:async(k,v,ms)=>!!(await r(ms?['SET',k,v,'NX','PX',String(ms)]:['SET',k,v,'NX'])),put:(k,v,ms)=>r(ms?['SET',k,v,'PX',String(ms)]:['SET',k,v]),
  incr:k=>r(['INCRBY',k,1]),sadd:(k,v)=>r(['SADD',k,v]),smembers:k=>r(['SMEMBERS',k])};
