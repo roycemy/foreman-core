@@ -2609,14 +2609,17 @@ const MUSE_INSTALL=(()=>{try{return require('./muse-install-assets.cjs')}catch{r
 // owner-held founder-notes exclusion baked in; every other workspace ships the built-in exclusion
 // empty (its owner adds held ids one per line to exclude_ids). No credential in the message.
 function renderMuseInstall(agent) {
-  const legacy = wsId() === 'legacy';
-  const excl = legacy ? 'task_ce579c6585' : '';
+  // The owner-held founder-notes job lives in the owner's production workspace
+  // (wse0233c8740a7, verified live Dec 1) and in 'legacy' on pre-workspace installs.
+  // Both ship the baked-in exclusion; every other workspace ships it empty.
+  const heldWs = wsId() === 'legacy' || wsId() === 'wse0233c8740a7';
+  const excl = heldWs ? 'task_ce579c6585' : '';
   const fill = s => String(s).split('%%SELF_ID%%').join(agent.id).split('%%BUILTIN_EXCL%%').join(excl)
-    .split('%%EXCLUDE_PROMPT_ITEM%%').join(legacy
+    .split('%%EXCLUDE_PROMPT_ITEM%%').join(heldWs
       ? '2. NEVER claim task_ce579c6585. It is the founder-notes job the owner put on\n   hold on Nov 30. The hook excludes it, so a wake should never name it; if\n   one does, do not claim it and tell the owner the exclusion failed.'
       : '2. The hook ships with an empty built-in exclusion list; the owner adds held\n   job ids one per line to exclude_ids. If a wake ever names an excluded id,\n   do not claim it and tell the owner the exclusion failed.')
-    .split('%%EXCLUDE_REF_SHORT%%').join(legacy ? 'the excluded founder-notes job outright, verifies' : 'any job id on the exclusion list outright, verifies')
-    .split('%%EXCLUDE_NOTE_LONG%%').join(legacy
+    .split('%%EXCLUDE_REF_SHORT%%').join(heldWs ? 'the excluded founder-notes job outright, verifies' : 'any job id on the exclusion list outright, verifies')
+    .split('%%EXCLUDE_NOTE_LONG%%').join(heldWs
       ? '- HARD EXCLUSION: `task_ce579c6585` (the founder-notes job the owner put on\n  hold Nov 30) can never wake the bot; it is built into the script and more\n  ids can be added one per line to `exclude_ids`. If every queued job is\n  excluded the hook logs `ONLY_EXCLUDED` and stays silent.'
       : '- The built-in exclusion list ships EMPTY for this install; the owner adds\n  held job ids one per line to `exclude_ids`. If every queued job is excluded\n  the hook logs `ONLY_EXCLUDED` and stays silent.');
   return fill(MUSE_INSTALL.HEADER) + '\n=== FILE 1 of 2: muse-wake.sh (the hook script, mode 700) ===\n' + fill(MUSE_INSTALL.SCRIPT) + '\n=== FILE 2 of 2: worker-prompt.txt (the hook worker prompt) ===\n' + fill(MUSE_INSTALL.PROMPT) + '\n=== INSTALL STEPS AND CONTRACT ===\n' + fill(MUSE_INSTALL.NOTE) + fill(MUSE_INSTALL.FOOTER);
