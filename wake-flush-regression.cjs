@@ -6,7 +6,7 @@
 const fs=require('fs'),vm=require('vm'),path=require('path'),assert=require('assert'),crypto=require('crypto');
 const K=30,T0=Date.now();const vnow=()=>T0+(Date.now()-T0)*K;class FD extends Date{constructor(...a){if(a.length)super(...a);else super(vnow())}static now(){return vnow()}}
 const API=path.join(__dirname,'api/index.js'),src='Date=FD;'+fs.readFileSync(API,'utf8')+'\nmodule.exports.t={r,setJ,getJ,sha,als,createAgent,flushDueWakes};';
-const sends=[];let fail=0;const CRON='synthetic-cron-secret-0123456789';const env={RESEND_API_KEY:'re_synthetic',WAKE_EMAIL_FROM:'Alter <wake@mail.example>',WAKE_CUSTOM_EMAIL:'bot@example.com',CRON_SECRET:CRON};
+const sends=[];let fail=0;const CRON='synthetic-cron-secret-0123456789';const env={RESEND_API_KEY:'re_synthetic',WAKE_EMAIL_FROM:'Alter <wake@mail.example>',ALTER_EMAIL_ALLOWED_TO:'bot@example.com',CRON_SECRET:CRON};
 const ctx={FD,require:require('module').createRequire(API),module:{exports:{}},process:{env},global:{},console:{log(){},warn(){},error(){}},
  fetch:async(u,o)=>{if(String(u)!=='https://api.resend.com/emails')throw Error('unexpected '+u);const ok=!(fail>0&&fail--);sends.push({at:vnow(),key:o.headers['idempotency-key']||null,ok});return {ok,status:ok?200:500,json:async()=>({})};},
  setTimeout:(fn,ms,...a)=>setTimeout(fn,Math.max(0,(ms||0)/K),...a),clearTimeout,URL,AbortSignal,Buffer};
@@ -22,7 +22,7 @@ const ws='ws_wf',owner=(m,u,b)=>http(m,u,{cookie:'ck',body:b}),cron=a=>http('GET
 const events=async t=>(await f.als.run({ws},()=>f.r(['LRANGE','fm:events',0,200]))).map(x=>JSON.parse(x)).filter(e=>e.type===t);
 (async()=>{
  await f.setJ('gl:user:'+sha('o@wf.example'),{id:'u',email:'o@wf.example',ws});await f.setJ('gl:sess:'+sha('ck'),{uid:'u',email:'o@wf.example',ws});
- const mk=async n=>(await f.als.run({ws},()=>f.createAgent(n,'x','custom',false,{preset:'balanced'}))).agent.id;
+ const mk=async n=>{const b=(await f.als.run({ws},()=>f.createAgent(n,'x','custom',false,{preset:'balanced'}))).agent;await f.als.run({ws},async()=>{const a=await f.getJ('fm:agent:'+b.id);a.wake={channel:'email',target:'bot@example.com',verified:true,declaredAt:new Date().toISOString()};await f.setJ('fm:agent:'+b.id,a);});return b.id;}; // declared allowlisted wake target: the env fallback is legacy-workspace only
  const assign=(id,title)=>owner('POST','/api/tasks',{title,assignee:id});
  // ---- 1. idle: the deferred wake goes out with zero further requests
  const B=await mk('Idle bot');await assign(B,'job 1');assert.equal(sends.length,1,'first wake');await vsleep(5);
