@@ -39,9 +39,22 @@ async function api(path, opts) {
   // Manual leg: a bot with no automatic pickup path (email wake unverified). Its part can only be
   // finished by an owner-run in the bot's own app, so the probe never waits on it and never reads it as a drop.
   const manualLeg = a => !!(a && a.wake && a.wake.channel === 'email' && !a.wake.verified);
-  // Only parts that belong to THIS probe job: titles repeat across hourly cycles, so stale queued
-  // parts from older cycles must neither block the wait nor stand in as a verdict for this one.
-  const thisParts = list => list.filter(t => /^QA collab part/i.test(t.title || '') && Date.parse(t.createdAt || 0) >= Date.parse(job.createdAt || 0));
+  // Only parts that belong to THIS probe job. Strong refs first: clientRef 'qa-part-<leadId>-<botId>'
+  // (runner-filed) or parentId === leadId. A part whose refs point elsewhere is never ours, even inside
+  // the time window; overlapping cycles in the same hour cannot bleed into each other's verdicts.
+  // Legacy fallback (no refs recorded): title pattern + created at/after the lead.
+  const allJobs = list => list.filter(t => /^QA collaboration probe/i.test(String(t && t.title || '')));
+  const partOfThisJob = (t, jobs) => {
+    if (!/^QA collab part/i.test(String(t && t.title || ''))) return false;
+    if (t.clientRef) return String(t.clientRef).indexOf('qa-part-' + job.id + '-') === 0;
+    if (t.parentId) return t.parentId === job.id;
+    // No refs recorded: the part belongs to the newest lead created at/before it, so a later
+    // cycle's legacy parts never leak into this job's verdicts.
+    const tc = Date.parse(t.createdAt || 0);
+    const owner = jobs.filter(j => Date.parse(j.createdAt || 0) <= tc).sort((x, y) => Date.parse(y.createdAt) - Date.parse(x.createdAt))[0];
+    return !!owner && owner.id === job.id;
+  };
+  const thisParts = list => { const jobs = allJobs(list); return list.filter(t => partOfThisJob(t, jobs)); };
 
   // Idempotent: reuse an already-open collaboration probe for this window instead of filing a second.
   let job = (first.json.tasks || []).find(t => openStatuses.has(t.status) && /^QA collaboration probe/i.test(t.title));
