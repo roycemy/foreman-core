@@ -683,10 +683,17 @@ function splitNamedSegments(text, agents){
    external bot (cap 3, so the plan plus the combining part fits the 4-part limit). */
 const COLLAB_ASK=/\b(work all together|all together|work together|collaborate|team up|all (?:three|the|your|of (?:the|your)) bots|all bots|every bot|everyone)\b/i;
 function wakeUnproven(b){return !!(b&&b.wake&&b.wake.channel==='email'&&!b.wake.verified);}
+/* Fan-out is flag-gated and OFF by default: set ALTER_FANOUT=1 to enable parallel multi-bot plans.
+   Even with fan-out on, Instinct sits out by default while its closed-console pickup latency is being
+   proven: a fan-out part assigned to it can wait up to one backstop cycle before pickup, stalling the
+   combining part. Set ALTER_FANOUT_INSTINCT=1 to include it again. These gates are fan-out only -
+   named Instinct segments and single-bot asks keep their normal paths. */
+function fanoutOn(){return !!process.env.ALTER_FANOUT;}
+function fanoutExcluded(b){return !process.env.ALTER_FANOUT_INSTINCT&&String(b&&b.name||'').trim().toLowerCase()==='instinct';}
 async function planTaskParts(body){const text=String(body.title||'').trim();const agents=await listAgents();const namedSeg=splitNamedSegments(text,agents);
  /* Strong step delimiters only: ';', newlines or 'then'. The weak 'and <verb>' split is exactly the
      mid-sentence cut this replaces, so it must not count as explicit steps here. */
- if(!namedSeg&&!/;|\n|\bthen\b/i.test(text)){
+ if(fanoutOn()&&!namedSeg&&!/;|\n|\bthen\b/i.test(text)){
   const named=matchNamedBots(text,agents);
   /* Named bots are the owner's explicit targets, never re-filtered. A bare collaborative phrase targets every
      active external bot, but only after a capability check: when the request matches a category, bots that
@@ -697,10 +704,11 @@ async function planTaskParts(body){const text=String(body.title||'').trim();cons
    const pool=agents.filter(a=>a.status==='active'&&!a.harness&&!a.hosted&&!a.paused),cat=categorizeAll(text)[0]?.category||null,capable=cat?pool.filter(a=>effStrengths(a).includes(cat)):[];
    targets=(capable.length>=2?capable:pool).slice(0,3);
   }
+  const dropped=targets.filter(fanoutExcluded);targets=targets.filter(b=>!fanoutExcluded(b));
   if(targets.length>=2){
    const out=targets.map(b=>({title:(b.name+' angle: '+text).slice(0,120),category:null,assignee:b.id,botName:b.name,parallel:true,needsManualRun:wakeUnproven(b)||undefined,reason:'Parallel fan-out: '+b.name+' works the full request from its own angle at the same time as the other bots.'+(wakeUnproven(b)?' '+b.name+' never confirmed its wake email, so expect a manual run in its app.':'')}));
    const syn=targets[0];out.push({title:'Combine all angles into one answer',category:null,assignee:syn.id,botName:syn.name,afterParallel:true,needsManualRun:wakeUnproven(syn)||undefined,reason:'Synthesis: fold every angle into one answer for the owner. Starts when every parallel part is done.'});
-   return {parts:out,method:'fan-out',note:'Every bot works the full request at the same time, from its own angle; a final part combines the answers. Fan-out parts start together, not in order.'};
+   return {parts:out,method:'fan-out',note:'Every bot works the full request at the same time, from its own angle; a final part combines the answers. Fan-out parts start together, not in order.'+(dropped.length?' '+dropped.map(b=>b.name).join(', ')+' sits out of fan-out by default while its pickup latency is being proven; a direct ask still goes to it.':'')};
   }
  }
  const parts=namedSeg||taskParts(text);if(parts.length>4||(!namedSeg&&parts.some(p=>p.length>120)))return {parts:[],method:'explicit-steps',note:'Use 2 to 4 short explicit steps. Nothing has been queued.'};if(parts.length<2)return {parts:[],method:'explicit-steps',note:'One task is enough. No clear separate steps were found.'};const out=[];for(const title of parts){const named=matchNamedBots(title,agents);if(named.length){out.push({title:title.slice(0,120),category:null,assignee:named[0].id,botName:named[0].name,needsManualRun:wakeUnproven(named[0])||undefined,reason:'You named '+named[0].name+'.'+(wakeUnproven(named[0])?' It never confirmed its wake email, so expect a manual run in its app.':'')});continue;}const cat=categorizeAll(title)[0]?.category||null,pick=cat?await freshRoutingPick(cat):null,fallback=pick?.picked?null:await generalRoutingPick(),bot=pick?.picked||fallback?.picked;out.push({title:title.slice(0,120),category:cat,assignee:bot?.id||null,botName:bot?.name||null,needsManualRun:wakeUnproven(bot)||undefined,reason:(pick?.picked?(pick.advice?.suggested?.reason||'Awake bot for '+cat):fallback.reason)+(wakeUnproven(bot)?' '+bot.name+' never confirmed its wake email, so expect a manual run in its app.':'')});}return {parts:out,method:'explicit-steps',note:'Rule-based split of your explicit steps, not AI reasoning. Parts run in order; the same bot can do several. Review each assignment.'};}
