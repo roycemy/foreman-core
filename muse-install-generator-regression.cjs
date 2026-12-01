@@ -32,6 +32,12 @@ const mkAgent=(id,name,providerId)=>f.setJ('fm:agent:'+id,{id,name,providerId,st
   assert.ok(msg.includes('founder-notes'),'legacy keeps the founder-notes note');
   assert.ok(!/%%[A-Z_]+%/.test(msg),'no placeholder left');
  });
+ // 2b. The owner's production workspace (ws id verified live Dec 1) keeps the exclusion too.
+ await f.als.run({ws:'wse0233c8740a7'},async()=>{
+  const msg=f.renderMuseInstall({id:'agent_a8e61fcbfe',name:'Muse',providerId:'muse',status:'active'});
+  assert.ok(msg.includes('BUILTIN_EXCL="task_ce579c6585"'),'owner prod ws keeps the held exclusion');
+  assert.ok(msg.includes('founder-notes'),'owner prod ws keeps the founder-notes note');
+ });
  // 3. Wake email allowlist: the workspace owner's own signup email is allowed in their workspace.
  await f.setJ('gl:ws:wsT',{email:'yash@example.com',createdAt:'2026-12-01'});
  await f.als.run({ws:'wsT'},async()=>{
