@@ -36,6 +36,9 @@ async function api(path, opts) {
   const others = agents.filter(a => a.id !== lead.id);
   const hour = new Date().toISOString().slice(0, 13);
   const openStatuses = new Set(['queued', 'waiting', 'running']);
+  // Manual leg: a bot with no automatic pickup path (email wake unverified). Its part can only be
+  // finished by an owner-run in the bot's own app, so the probe never waits on it and never reads it as a drop.
+  const manualLeg = a => !!(a && a.wake && a.wake.channel === 'email' && !a.wake.verified);
 
   // Idempotent: reuse an already-open collaboration probe for this window instead of filing a second.
   let job = (first.json.tasks || []).find(t => openStatuses.has(t.status) && /^QA collaboration probe/i.test(t.title));
@@ -71,10 +74,9 @@ async function api(path, opts) {
   let tasks = first.json.tasks || [];
   let liveAgents = first.json.agents || [];
   while (Date.now() - t0 < WINDOW_MIN * 60 * 1000) {
-    if (terminal.has(job.status)) {
-      const parts = tasks.filter(t => /^QA collab part/i.test(t.title || ''));
-      if (!parts.some(t => !terminal.has(t.status))) break;
-    }
+    const openParts = tasks.filter(t => /^QA collab part/i.test(t.title || ''))
+      .filter(t => !terminal.has(t.status) && !manualLeg(liveAgents.find(x => x.id === t.assignee)));
+    if (terminal.has(job.status) && !openParts.length) break;
     await sleep(POLL_MS);
     const st = await api('/qa-status');
     if (st.status !== 200) { console.log('qa-status poll failed: ' + st.status); continue; }
@@ -116,6 +118,7 @@ async function api(path, opts) {
     } else if (p.status === 'done') { verdict = 'OK'; detail = 'answered' + (p.result ? ': ' + p.result.slice(0, 120) : ''); finishedParts++; }
     else if (['failed', 'dismissed'].includes(p.status)) { verdict = 'DROP'; detail = 'part ' + p.status; drops++; }
     else if (p.status === 'running') { verdict = 'RUNNING'; detail = 'claimed, still running at window close'; }
+    else if (manualLeg(live)) { verdict = 'MANUAL'; detail = 'no automatic pickup path (email wake unverified); queued for a manual run in the bot app - expected, not a drop'; }
     else if (a.instantWake) { verdict = 'DROP'; detail = 'has instant wake but never claimed its part'; drops++; }
     else { verdict = 'AWAITING-PICKUP'; detail = 'part queued; no instant wake (manual pickup)' + (seenAge != null ? '; last seen ' + seenAge + ' min ago' : ''); }
     lines.push({ bot: a.name + ' (' + a.provider + ')', connected: seenAge == null ? 'unknown' : (seenAge <= 5 ? 'yes' : 'last seen ' + seenAge + ' min ago'), task: p ? p.id + ' [' + p.status + ']' : '-', verdict, detail });
@@ -136,7 +139,7 @@ async function api(path, opts) {
   md += '| Bot | Connected | Task | Verdict | Detail |\n|---|---|---|---|---|\n';
   for (const l of lines) md += '| ' + [l.bot, l.connected, l.task, l.verdict, (l.detail || '').replace(/\|/g, '/')].join(' | ') + ' |\n';
   md += '\nOne job was filed to the lead (' + lead.name + '); the brief required delegating a "QA collab part" sub-job to every other active bot and combining their answers. ' +
-    'Verdicts: OK = claimed and finished. NOT-DELEGATED = lead finished but left this bot out. AWAITING-PICKUP = queued for a bot with no instant wake (expected for manual bots like Muse). DROP = should have picked up but did not. ' +
+    'Verdicts: OK = claimed and finished. NOT-DELEGATED = lead finished but left this bot out. MANUAL = no automatic pickup path (email wake unverified); queued for a manual run in the bot app - expected, not a drop. AWAITING-PICKUP = queued for a bot with no instant wake. DROP = should have picked up but did not. ' +
     'Window: ' + WINDOW_MIN + ' min. Parts finished: ' + finishedParts + '/' + others.length + '.\n';
   md += '\n## Timing per step\n\n| Step | Span | Seconds |\n|---|---|---|\n';
   for (const t of timing) md += '| ' + t.stage + ' | ' + t.detail + ' | ' + fmt(t.secs) + ' |\n';
