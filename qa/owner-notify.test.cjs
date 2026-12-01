@@ -1,7 +1,7 @@
 // Test for api/owner-notify.cjs: only the owner's own finished job or plan produces a
 // notice, QA plumbing and parts never do, one notice per job, content stays out of email.
 // Run: node qa/owner-notify.test.cjs (also a step in alter-qa-delegation.yml).
-const { ownerCompletionNotice } = require('../api/owner-notify.cjs');
+const { ownerCompletionNotice, resolveOwnerDest } = require('../api/owner-notify.cjs');
 
 const EMAIL = 'owner@example.com';
 const base = { id: 'task_1', title: 'Draft a launch plan', createdBy: 'owner', parentId: null };
@@ -33,5 +33,20 @@ else {
 }
 const nf = ownerCompletionNotice(base, 'failed', EMAIL);
 if (nf.subject.indexOf('failed') === -1) { console.error('FAIL content: failed outcome missing from subject'); fail++; }
+// Destination resolution: per-owner mapping, never a global catch-all.
+const destCases = [
+  ['map hit for owner key', base, '{"owner":"royce@example.com"}', 'royce@example.com'],
+  ['map miss for other owner key', { ...base, createdBy: 'second-owner' }, '{"owner":"royce@example.com"}', ''],
+  ['map entry must be a valid address', base, '{"owner":"nope"}', ''],
+  ['bare address applies to owner key', base, EMAIL, EMAIL],
+  ['bare address never global', { ...base, createdBy: 'second-owner' }, EMAIL, ''],
+  ['empty env disables', base, '', ''],
+  ['invalid JSON disables', base, '{owner:', ''],
+  ['array is not a map', base, '["a@b.co"]', ''],
+];
+for (const [name, task, envRaw, want] of destCases) {
+  const got = resolveOwnerDest(task, envRaw);
+  if (got !== want) { console.error('FAIL dest ' + name + ': got ' + JSON.stringify(got) + ' (want ' + JSON.stringify(want) + ')'); fail++; }
+}
 if (fail) process.exit(1);
-console.log('PASS: ' + cases.length + ' notice cases plus content-safety checks.');
+console.log('PASS: ' + cases.length + ' notice cases, ' + destCases.length + ' destination cases, plus content-safety checks.');
