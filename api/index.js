@@ -140,6 +140,11 @@ const EMAIL_TTL_MS = 15 * 60000, REQ_TTL_MS = 24 * 3600000, EMAIL_RECONCILE_MS =
 const emailAllowed = () => String(process.env.ALTER_EMAIL_ALLOWED_TO || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 // A bot-declared email wake target is mailed only if the owner listed it in ALTER_EMAIL_ALLOWED_TO; otherwise it stays pending and nothing is sent.
 const wakeEmailAllowed = t => emailAllowed().includes(String(t || '').trim().toLowerCase());
+// Per-workspace owner inbox: the account owner's own signup email is always an allowed wake target in
+// their own workspace; ALTER_EMAIL_ALLOWED_TO stays as the deployment-level list. legacy resolves its
+// owner from the one-time claim record.
+async function ownerEmailForWs(ws) { if (!ws || ws === 'legacy') { const em = await r(['GET', 'gl:legacy-owner']); return em ? String(em).trim().toLowerCase() : ''; } const rec = await getJ('gl:ws:' + ws); return rec && rec.email ? String(rec.email).trim().toLowerCase() : ''; }
+async function wakeEmailAllowedLive(t) { const v = String(t || '').trim().toLowerCase(); if (!v) return false; if (emailAllowed().includes(v)) return true; const oe = await ownerEmailForWs(wsId()); return !!oe && oe === v; }
 // The exact note Alter would write: the owner reviews this, the fingerprint binds it, and execute writes it unchanged.
 const noteMessage = p => ({ title: String((p && p.title) || 'untitled').slice(0, 120), text: String((p && p.text) || '').slice(0, 2000) });
 // A note written for an approved request has a stable id derived from that request, so a repeated or recovered write is the same note.
@@ -400,14 +405,14 @@ async function sendWakeTestEmail(agent,w){let ok=false,st=0;try{if(!process.env.
 async function noteWakeNonce(agent,body){const n=String(body&&body.wakeNonce||'').trim();if(!n)return;const live=await getJ('fm:agent:'+agent.id);if(!live||live.status!=='active'||!live.wake||live.wake.channel!=='email'||live.wake.verified||!live.wake.nonce||live.wake.nonce!==n)return;live.wake.verified=true;live.wake.verifiedAt=now();delete live.wake.nonce;await setJ('fm:agent:'+agent.id,live);bust();await event(agent.id,'wake_sent','Wake verified (email): test email woke the bot',{kind:'WAKE',presenceOnly:true});}
 /* The verification email is owed while the target is allowlisted, unverified and not yet sent successfully; a failed attempt may retry after a 10 minute cooldown with the same code. Success is recorded and never resent. */
 const WAKE_TEST_COOLDOWN_MS=600000;
-function wakeTestOwed(wk){return !!wk&&wk.channel==='email'&&wakeEmailAllowed(wk.target)&&!wk.verified&&!wk.testSentAt&&!(wk.testTriedAt&&Date.now()-wk.testTriedAt<WAKE_TEST_COOLDOWN_MS);}
-async function sendWakeTestOnce(agent){const k='fm:agent:'+agent.id;const live=await getJ(k);if(!live||!wakeTestOwed(live.wake))return;if(!await r(['SET','gl:wakeTest:'+agent.id+':'+live.wake.target,'1','NX','PX',WAKE_TEST_COOLDOWN_MS]))return;live.wake.testTriedAt=Date.now();await setJ(k,live);const ok=await sendWakeTestEmail(agent,live.wake);const cur=await getJ(k);if(ok&&cur&&cur.wake&&cur.wake.nonce===live.wake.nonce){cur.wake.testSentAt=Date.now();await setJ(k,cur);}}
+async function wakeTestOwed(wk){return !!wk&&wk.channel==='email'&&(await wakeEmailAllowedLive(wk.target))&&!wk.verified&&!wk.testSentAt&&!(wk.testTriedAt&&Date.now()-wk.testTriedAt<WAKE_TEST_COOLDOWN_MS);}
+async function sendWakeTestOnce(agent){const k='fm:agent:'+agent.id;const live=await getJ(k);if(!live||!(await wakeTestOwed(live.wake)))return;if(!await r(['SET','gl:wakeTest:'+agent.id+':'+live.wake.target,'1','NX','PX',WAKE_TEST_COOLDOWN_MS]))return;live.wake.testTriedAt=Date.now();await setJ(k,live);const ok=await sendWakeTestEmail(agent,live.wake);const cur=await getJ(k);if(ok&&cur&&cur.wake&&cur.wake.nonce===live.wake.nonce){cur.wake.testSentAt=Date.now();await setJ(k,cur);}}
 /* wake signing secrets and bearer tokens are stored encrypted (secretEnc / tokenEnc). Records written before this keep a plaintext `secret`;
    they still work, and the owner's one-time migration (POST /api/wake/encrypt-secrets) moves them to secretEnc after a decrypt check. */
 const wakeSecretOf = w => { if (!w) return ''; if (w.secretEnc) { try { return dec(w.secretEnc); } catch { return ''; } } return String(w.secret || ''); };
 const wakeTokenOf = w => { if (!w || !w.tokenEnc) return ''; try { return dec(w.tokenEnc); } catch { return ''; } };
 const wakeHasSecret = w => !!(w && (w.secret || w.secretEnc || w.tokenEnc));
-async function noteWakeTarget(agent,w){const live=await getJ('fm:agent:'+agent.id);if(!live||live.status!=='active')return;if(live.wake&&live.wake.channel===w.channel&&live.wake.target===w.target&&wakeSecretOf(live.wake)===String(w.secret||'')&&!wakeTestOwed(live.wake))return;if(w.channel==='email'&&live.wake&&live.wake.target!==w.target){const ck='gl:wakeChg:'+agent.id;let chg=await getJ(ck);if(!chg||chg.exp<Date.now())chg={n:0,exp:Date.now()+86400000};if(chg.n>=5)return;chg.n++;await setJ(ck,chg);}live.wake={channel:w.channel,target:w.target,...(w.secret?{secretEnc:enc(w.secret)}:{}),declaredAt:now(),...(w.channel==='email'?{nonce:(live.wake&&live.wake.target===w.target&&live.wake.nonce)||crypto.randomBytes(6).toString('hex'),verified:false,pending:!wakeEmailAllowed(w.target),...(live.wake&&live.wake.target===w.target&&live.wake.testSentAt?{testSentAt:live.wake.testSentAt}:{}),...(live.wake&&live.wake.target===w.target&&live.wake.testTriedAt?{testTriedAt:live.wake.testTriedAt}:{})}:{})};await setJ('fm:agent:'+agent.id,live);if(w.channel==='email'){if(live.wake.pending)await event(agent.id,'wake_pending','Wake email address saved but not used: it is not on the owner allowlist, so Alter will not mail it',{kind:'WAKE',presenceOnly:true});else await sendWakeTestOnce(agent);}bust();if(w.channel==='webhook'){let ok=false,st=0,er='';try{const rp=await postSignedPing(live.wake);st=rp.status;ok=rp.status===202||rp.ok;}catch(e){er=String((e&&e.message)||e).slice(0,80);}await event(agent.id,ok?'wake_sent':'wake_failed',ok?'Test wake accepted (webhook)':'Test wake failed (webhook): '+(st?'HTTP '+st:er),{kind:'WAKE',presenceOnly:true});}}
+async function noteWakeTarget(agent,w){const live=await getJ('fm:agent:'+agent.id);if(!live||live.status!=='active')return;if(live.wake&&live.wake.channel===w.channel&&live.wake.target===w.target&&wakeSecretOf(live.wake)===String(w.secret||'')&&!(await wakeTestOwed(live.wake)))return;if(w.channel==='email'&&live.wake&&live.wake.target!==w.target){const ck='gl:wakeChg:'+agent.id;let chg=await getJ(ck);if(!chg||chg.exp<Date.now())chg={n:0,exp:Date.now()+86400000};if(chg.n>=5)return;chg.n++;await setJ(ck,chg);}live.wake={channel:w.channel,target:w.target,...(w.secret?{secretEnc:enc(w.secret)}:{}),declaredAt:now(),...(w.channel==='email'?{nonce:(live.wake&&live.wake.target===w.target&&live.wake.nonce)||crypto.randomBytes(6).toString('hex'),verified:false,pending:!(await wakeEmailAllowedLive(w.target)),...(live.wake&&live.wake.target===w.target&&live.wake.testSentAt?{testSentAt:live.wake.testSentAt}:{}),...(live.wake&&live.wake.target===w.target&&live.wake.testTriedAt?{testTriedAt:live.wake.testTriedAt}:{})}:{})};await setJ('fm:agent:'+agent.id,live);if(w.channel==='email'){if(live.wake.pending)await event(agent.id,'wake_pending','Wake email address saved but not used: it is not on the owner allowlist, so Alter will not mail it',{kind:'WAKE',presenceOnly:true});else await sendWakeTestOnce(agent);}bust();if(w.channel==='webhook'){let ok=false,st=0,er='';try{const rp=await postSignedPing(live.wake);st=rp.status;ok=rp.status===202||rp.ok;}catch(e){er=String((e&&e.message)||e).slice(0,80);}await event(agent.id,ok?'wake_sent':'wake_failed',ok?'Test wake accepted (webhook)':'Test wake failed (webhook): '+(st?'HTTP '+st:er),{kind:'WAKE',presenceOnly:true});}}
 /* wake ladder, rung 1 (free, trigger-only): when a job is queued to a bot, ping it on the free push channel wired at setup so it wakes now instead of at the next poll or routine tick. Instinct: a content-free email to its inbox (RESEND_API_KEY + WAKE_EMAIL_FROM). Grok: a content-free email to the owner's Gmail, where the bot's own email-trigger automation fires the check (RESEND_API_KEY + WAKE_EMAIL_FROM; needs the owner's Gmail connected to the bot); alternatives: a signed, content-free POST to the bot's declared Webhook Trigger automation, a content-free Slack message (declared or WAKE_GROK_SLACK_WEBHOOK incoming webhook) or, as a developer extra, a content-free trigger issue Alter closes right after creation - the creation notification is the wake signal (WAKE_GITHUB_TOKEN + WAKE_GITHUB_REPO as owner/repo). Rung 2 is the bot's own scheduled poll or routine; rung 3 is "acts when messaged" + the Copy nudge. Every trigger carries no task details and no instructions - the bot authenticates itself. Deduped to one ping per 30s per bot; silent no-op when no channel is wired, and the bot's own schedule still covers it. */
 // A second wake for the same bot inside the throttle window is not dropped. It is recorded as due in gl:wakeDue:<bot> (coalesced per bot, with
 // one stable event id) and delivered after the window by three layers that share one compare-and-set lease, so they never double-send:
@@ -479,7 +484,7 @@ async function maybeWakeBot(a, jobId, opts) {
   if (!a || a.status !== 'active' || a.paused || a.hosted) return { skipped: 'bot_unavailable' };
   if (await r(['GET', 'fm:kill'])) return { skipped: 'killed' }; // the kill switch is on: no new work is announced to any bot
   const w = a.wake && a.wake.channel ? a.wake : null; // a bot's own declared target wins; deployment env is the fallback
-  const channel = wakeChannelFor(a);
+  const channel = await wakeChannelForLive(a);
   if (!channel) return { skipped: 'no_channel' }; // no free push channel wired for this bot: its own schedule still covers it
   const got = await r(['SET', 'gl:wake:' + a.id, String(Date.now()), 'NX', 'PX', WAKE_THROTTLE_MS]);
   if (!got) return deferWake(a, jobId);
@@ -488,7 +493,7 @@ async function maybeWakeBot(a, jobId, opts) {
     if (channel === 'email') {
       // unchanged subjects for existing receivers: the Instinct env inbox keeps 'Instinct' (a filter may match it); every other bot uses its name
       const who = !(w && w.channel === 'email') && a.providerId === 'instinct' ? 'Instinct' : String(a.name || 'your bot').slice(0, 40);
-      const to = w && w.channel === 'email' ? (wakeEmailAllowed(w.target) ? w.target : '') : envWakeEmail(a);
+      const to = w && w.channel === 'email' ? ((await wakeEmailAllowedLive(w.target)) ? w.target : '') : (wsId() === 'legacy' ? envWakeEmail(a) : '');
       if (!to) return { skipped: 'no_inbox' }; // no owner-configured or owner-allowlisted inbox: no ping
       const resp = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { authorization: 'Bearer ' + process.env.RESEND_API_KEY, 'content-type': 'application/json', ...(eventId ? { 'idempotency-key': eventId } : {}) }, body: JSON.stringify({ from: process.env.WAKE_EMAIL_FROM, to: [to], subject: 'Alter: job waiting for ' + who, text: 'A job is waiting for ' + who + ' in Alter.' + (jobId ? ' Job: ' + jobId + '. Claim exactly it with foreman_next_task (task_id: ' + jobId + '); if it is already claimed, stop quietly.' : '') }) });
       ok = resp.ok; status = resp.status;
@@ -515,14 +520,20 @@ async function maybeWakeBot(a, jobId, opts) {
 // Used only when the bot declared no wake target. Owner-configured in the deployment, so it is not subject to the bot allowlist.
 function envWakeEmail(a) { const p = String((a && a.providerId) || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); const v = p ? String(process.env['WAKE_' + p + '_EMAIL'] || '').trim() : ''; return /^[^@\s]{1,64}@[^@\s]{1,120}\.[^@\s]{2,}$/.test(v) ? v : ''; }
 function wakeChannelFor(a) {
-  const w = a.wake && a.wake.channel ? a.wake : null; // a bot's own declared target wins; deployment env is the fallback
+  const w = a.wake && a.wake.channel ? a.wake : null; // a bot's own declared target wins; deployment env is the fallback, legacy workspace only
   return w && w.channel === 'webhook' && wakeHasSecret(w) ? 'webhook'
     : w && w.channel === 'email' && process.env.RESEND_API_KEY && process.env.WAKE_EMAIL_FROM && wakeEmailAllowed(w.target) && (a.providerId !== 'grok' || w.verified) ? 'email'
     : w && w.channel === 'slack' ? 'slack'
-    : !w && process.env.RESEND_API_KEY && process.env.WAKE_EMAIL_FROM && envWakeEmail(a) ? 'email'
-    : !w && a.providerId === 'grok' && process.env.WAKE_GROK_SLACK_WEBHOOK ? 'slack'
-    : !w && a.providerId === 'grok' && process.env.WAKE_GITHUB_TOKEN && process.env.WAKE_GITHUB_REPO ? 'github'
+    : !w && wsId() === 'legacy' && process.env.RESEND_API_KEY && process.env.WAKE_EMAIL_FROM && envWakeEmail(a) ? 'email'
+    : !w && wsId() === 'legacy' && a.providerId === 'grok' && process.env.WAKE_GROK_SLACK_WEBHOOK ? 'slack'
+    : !w && wsId() === 'legacy' && a.providerId === 'grok' && process.env.WAKE_GITHUB_TOKEN && process.env.WAKE_GITHUB_REPO ? 'github'
     : null;
+}
+// Live variant for server call sites: a declared email target may also be the workspace owner's own signup email (per-workspace allowlist), which only a redis read can confirm.
+async function wakeChannelForLive(a) {
+  const w = a.wake && a.wake.channel ? a.wake : null;
+  if (w && w.channel === 'email' && process.env.RESEND_API_KEY && process.env.WAKE_EMAIL_FROM && (a.providerId !== 'grok' || w.verified) && !wakeEmailAllowed(w.target) && (await wakeEmailAllowedLive(w.target))) return 'email';
+  return wakeChannelFor(a);
 }
 async function postSignedPing(w, eventId) {
   const ping = JSON.stringify({ event: 'alter.job.waiting' });
@@ -586,7 +597,7 @@ async function taskForAgent(agent,id) {
 
 // A long prompt must survive the 120-char display cap on titles: the full text rides in brief (cap 1500) so no instruction is silently lost.
 function preserveFullPrompt(body){ if(body&&!String(body.brief||'').trim()&&String(body.title||'').length>120) body.brief=String(body.title); return body; }
-async function newTask(o) { const t = { id: o.id || rid('task'), title: String(o.title || 'Untitled').slice(0, 120), brief: String(o.brief || '').slice(0, 1500), assignee: o.assignee || null, status: o.hold ? 'waiting' : 'queued', parentId: o.parentId || null, context: String(o.context || '').slice(0, 4000), createdBy: o.createdBy || 'owner', createdAt: now(), result: null, ...(o.category ? { category: o.category } : {}), ...(o.routingReason ? { routingReason: o.routingReason } : {}), ...(o.unrouted ? { unrouted: true } : {}), ...(o.allAsleep ? { allAsleep: true } : {}), ...(o.assignee ? { assignedAt: now() } : {}), ...(o.assignedBy ? { assignedBy: o.assignedBy } : {}), ...(o.handoffPlan && o.handoffPlan.length ? { handoffPlan: o.handoffPlan } : {}) };
+async function newTask(o) { const t = { id: o.id || rid('task'), title: truncTitle(String(o.title || 'Untitled'), 120), brief: String(o.brief || '').slice(0, 1500), assignee: o.assignee || null, status: o.hold ? 'waiting' : 'queued', parentId: o.parentId || null, context: String(o.context || '').slice(0, 4000), createdBy: o.createdBy || 'owner', createdAt: now(), result: null, ...(o.category ? { category: o.category } : {}), ...(o.routingReason ? { routingReason: o.routingReason } : {}), ...(o.unrouted ? { unrouted: true } : {}), ...(o.allAsleep ? { allAsleep: true } : {}), ...(o.assignee ? { assignedAt: now() } : {}), ...(o.assignedBy ? { assignedBy: o.assignedBy } : {}), ...(o.handoffPlan && o.handoffPlan.length ? { handoffPlan: o.handoffPlan } : {}) };
   bust();
   // A caller-supplied id (the owner's clientRef) makes creation retry-safe: SET NX, and a repeat returns the task that already exists,
   // with no second job, list entry, wake or hosted run.
@@ -673,6 +684,20 @@ async function generalRoutingPick(){
 /* Small deterministic planner: split explicit steps, never claim model reasoning. Owner reviews
    each part and assignment before any task is queued. Dependencies run in order. */
 function taskParts(text){return String(text||'').trim().split(/\s*(?:;|\n|\bthen\b|\band (?=(?:write|draft|review|check|research|compare|summarize|summarise|design|build|make)\b))\s*/i).map(x=>x.replace(/^(?:and|then)\s+/i,'').trim()).filter(Boolean);}
+/* Word-boundary truncation for titles: never cut a word in half; an ellipsis marks the cut. */
+const truncTitle=(s,n)=>{s=String(s||'').replace(/\s+/g,' ').trim();n=n||120;if(s.length<=n)return s;const cut=s.slice(0,Math.max(1,n-1));const sp=cut.lastIndexOf(' ');return (sp>40?cut.slice(0,sp):cut).replace(/[\s,;:.\u2013\u2014-]+$/,'')+'\u2026';};
+/* Rule-based ask decomposition (no model): split a multi-ask request at a comma or 'and' that introduces a new task verb.
+   A leading collaborative preamble ('all work together ...: <asks>') is instruction, not an ask, and is stripped.
+   2-3 asks qualify; anything else returns [] so the caller falls through to its own path. */
+const ASK_VERBS='research|write|find|check|summari[sz]e|draft|compare|list|review|analy[sz]e|rank|identify|investigate|scan|audit|outline|build|create|design|test|verify|evaluate|assess|gather|collect|prepare|compose|generate|map|profile|score|recommend';
+function splitAsks(text){
+  let t=String(text||'').replace(/\s+/g,' ').trim();if(!t)return [];
+  const head=t.slice(0,90),ci=head.indexOf(':');
+  if(ci>0&&/work together|collaborate|team up|delegate|all (?:three |the |your )?bots|every bot/i.test(head.slice(0,ci)))t=t.slice(ci+1).trim();
+  const re=new RegExp('\\s*(?:,|;|\\s+and\\s+)\\s*(?=(?:'+ASK_VERBS+')\\b)','gi');
+  const parts=t.split(re).map(s=>s.replace(/^[,\s]+|[,\s;]+$/g,'').trim()).filter(s=>s.length>15);
+  return parts.length>=2&&parts.length<=3?parts:[];
+}
 /* Inline 'Name: ...' segments: 'Grok: research X. Muse: draft. Instinct: audit.' in ONE paragraph is still explicit steps.
    Splits at each connected bot's name (or first word) followed by a colon, in mention order. Long segments are fine here:
    the title is sliced to 120 and the full text rides in the part brief (original request), like every plan. */
@@ -700,9 +725,32 @@ function fanoutOn(){return !!process.env.ALTER_FANOUT;}
 function fanoutExcluded(b){return !process.env.ALTER_FANOUT_INSTINCT&&String(b&&b.name||'').trim().toLowerCase()==='instinct';}
 async function planTaskParts(body){const text=String(body.title||'').trim();const agents=await listAgents();const namedSeg=splitNamedSegments(text,agents);
  /* Strong step delimiters only: ';', newlines or 'then'. The weak 'and <verb>' split is exactly the
-     mid-sentence cut this replaces, so it must not count as explicit steps here. */
- if(fanoutOn()&&!namedSeg&&!/;|\n|\bthen\b/i.test(text)){
+     mid-sentence cut this replaces, so it must not count as explicit steps here. A trailing
+     'then combine/merge/fold ...' clause is synthesis phrasing, not an explicit step: the combining
+     part is added as afterParallel either way, so strip the clause before the then-test and a
+     collab ask with a combine still fans out in parallel. */
+ const stepText=text.replace(/,?\s*(?:and\s+)?then\s+(?:combine|merge|fold)\b[\s\S]*$/i,'').trim()||text;
+ if(fanoutOn()&&!namedSeg&&!/;|\n|\bthen\b/i.test(stepText)){
   const named=matchNamedBots(text,agents);
+  /* Multi-ask decomposition: an unnamed request with 2-3 independent asks (comma/and-separated task verbs) becomes one
+     part per ask - its own title, matched to a bot's strengths, parts run in order so later asks see earlier results - plus
+     a final part that combines every answer. Owner-named bots stay on the angle fan-out below; a single ask does too. */
+  const asks=named.length>=2?[]:splitAsks(stepText);
+  if(asks.length>=2){
+   const pool=agents.filter(a=>a.status==='active'&&!a.harness&&!a.hosted&&!a.paused&&!fanoutExcluded(a));
+   if(pool.length){
+    const used=new Set(),chosen=[];
+    const out=asks.map(ask=>{
+     const cat=categorizeAll(ask)[0]?.category||null;
+     const bot=pool.find(b=>!used.has(b.id)&&cat&&effStrengths(b).includes(cat))||pool.find(b=>!used.has(b.id))||pool.find(b=>cat&&effStrengths(b).includes(cat))||pool[0];
+     used.add(bot.id);chosen.push(bot);
+     return {title:truncTitle(ask.charAt(0).toUpperCase()+ask.slice(1),120),category:cat,assignee:bot.id,botName:bot.name,needsManualRun:wakeUnproven(bot)||undefined,reason:'Decomposed your request: this part is the "'+truncTitle(ask,50)+'" ask, matched to '+bot.name+(cat?' ('+cat+')':'')+'.'+(wakeUnproven(bot)?' '+bot.name+' never confirmed its wake email, so expect a manual run in its app.':'')};
+    });
+    const syn=chosen[0];
+    out.push({title:'Combine every part into one answer',category:null,assignee:syn.id,botName:syn.name,combineAfterAll:true,needsManualRun:wakeUnproven(syn)||undefined,reason:'Synthesis: fold every part into one answer for the owner. Starts when every earlier part is done.'});
+    return {parts:out,method:'decompose',note:'Split into its separate asks - one part each, matched to each bot\'s strengths, run in order so later parts can build on earlier results - plus a final part that combines the answers.'};
+   }
+  }
   /* Named bots are the owner's explicit targets, never re-filtered. A bare collaborative phrase targets every
      active external bot, but only after a capability check: when the request matches a category, bots that
      declare that strength go first, and bots without it are left out rather than handed work they declined. */
@@ -714,7 +762,7 @@ async function planTaskParts(body){const text=String(body.title||'').trim();cons
   }
   const dropped=targets.filter(fanoutExcluded);targets=targets.filter(b=>!fanoutExcluded(b));
   if(targets.length>=2){
-   const out=targets.map(b=>({title:(b.name+' angle: '+text).slice(0,120),category:null,assignee:b.id,botName:b.name,parallel:true,needsManualRun:wakeUnproven(b)||undefined,reason:'Parallel fan-out: '+b.name+' works the full request from its own angle at the same time as the other bots.'+(wakeUnproven(b)?' '+b.name+' never confirmed its wake email, so expect a manual run in its app.':'')}));
+   const out=targets.map(b=>({title:truncTitle(b.name+' angle: '+text,120),category:null,assignee:b.id,botName:b.name,parallel:true,needsManualRun:wakeUnproven(b)||undefined,reason:'Parallel fan-out: '+b.name+' works the full request from its own angle at the same time as the other bots.'+(wakeUnproven(b)?' '+b.name+' never confirmed its wake email, so expect a manual run in its app.':'')}));
    const syn=targets[0];out.push({title:'Combine all angles into one answer',category:null,assignee:syn.id,botName:syn.name,afterParallel:true,needsManualRun:wakeUnproven(syn)||undefined,reason:'Synthesis: fold every angle into one answer for the owner. Starts when every parallel part is done.'});
    return {parts:out,method:'fan-out',note:'Every bot works the full request at the same time, from its own angle; a final part combines the answers. Fan-out parts start together, not in order.'+(dropped.length?' '+dropped.map(b=>b.name).join(', ')+' sits out of fan-out by default while its pickup latency is being proven; a direct ask still goes to it.':'')};
   }
@@ -723,7 +771,7 @@ async function planTaskParts(body){const text=String(body.title||'').trim();cons
 async function createTaskParts(body,clientRef){const parts=body.parts;if(!Array.isArray(parts)||parts.length<2||parts.length>4||parts.some(p=>!p||!String(p.title||'').trim()||String(p.title).length>120))return {status:400,body:{error:'Review 2 to 4 titled parts'}};if(await r(['GET','fm:kill']))return {status:403,body:{error:'Workspace is paused'}};for(const p of parts)if(p.assignee){const a=await getJ('fm:agent:'+p.assignee);if(!a||a.status!=='active'||a.paused||a.hosted||a.harness)return {status:400,body:{error:'Choose active external bots only'}};}
  if(parts.some(p=>p.parallel&&!p.assignee))return {status:400,body:{error:'Parallel parts each need a chosen bot'}};if(parts.some(p=>p.afterParallel)&&!parts.some(p=>p.parallel))return {status:400,body:{error:'A combining part needs parallel parts to combine'}};
  const parent=await newTask({...(clientRef?{id:clientRef}:{}),title:body.title,brief:body.brief,hold:true});if(parent.duplicate)return {status:200,body:{task:parent,duplicate:true}};parent.orchestration=true;parent.status='waiting';parent.startedAt=now();parent.partIds=[];await setJ('fm:task:'+parent.id,parent);
- const parallelIds=[];for(let i=0;i<parts.length;i++){const p=parts[i],lead=p.parallel?'Parallel part '+(i+1)+' of '+parts.length+'. Work the full request from your own angle; the other bots work it at the same time, and a final part combines every answer. Original request: ':(p.afterParallel?'Final part '+(i+1)+' of '+parts.length+'. Combine every parallel answer into one answer for the owner. The completed parallel parts are in the context. Original request: ':'Part '+(i+1)+' of '+parts.length+'. Only do this part. Original request: '),t=await newTask({title:p.title,brief:lead+String(body.title||'')+'\n'+String(body.brief||''),parentId:parent.id,assignee:p.assignee||null,category:p.category,context:'Part of: '+body.title,hold:true});t.partIndex=i;if(p.parallel){t.dependsOn=null;t.parallel=true;parallelIds.push(t.id);}else if(p.afterParallel){t.dependsOn=null;t.dependsOnAll=parallelIds.slice();}else t.dependsOn=i?parent.partIds[i-1]:null;t.status='waiting';t.assignedBy='owner';if(p.needsManualRun)t.needsManualRun=true;await setJ('fm:task:'+t.id,t);parent.partIds.push(t.id);}
+ const parallelIds=[];for(let i=0;i<parts.length;i++){const p=parts[i],lead=p.parallel?'Parallel part '+(i+1)+' of '+parts.length+'. Work the full request from your own angle; the other bots work it at the same time, and a final part combines every answer. Original request: ':(p.afterParallel?'Final part '+(i+1)+' of '+parts.length+'. Combine every parallel answer into one answer for the owner. The completed parallel parts are in the context. Original request: ':(p.combineAfterAll?'Final part '+(i+1)+' of '+parts.length+'. Combine every part into one answer for the owner. The completed earlier parts are in the context. Original request: ':'Part '+(i+1)+' of '+parts.length+'. Only do this part. Original request: ')),t=await newTask({title:p.title,brief:lead+String(body.title||'')+'\n'+String(body.brief||''),parentId:parent.id,assignee:p.assignee||null,category:p.category,context:'Part of: '+body.title,hold:true});t.partIndex=i;if(p.parallel){t.dependsOn=null;t.parallel=true;parallelIds.push(t.id);}else if(p.afterParallel){t.dependsOn=null;t.dependsOnAll=parallelIds.slice();}else if(p.combineAfterAll){t.dependsOn=null;t.dependsOnAll=parent.partIds.slice();}else t.dependsOn=i?parent.partIds[i-1]:null;t.status='waiting';t.assignedBy='owner';if(p.needsManualRun)t.needsManualRun=true;await setJ('fm:task:'+t.id,t);parent.partIds.push(t.id);}
  parent.status='running';await setJ('fm:task:'+parent.id,parent);await r(['SADD','fm:activePlans',parent.id]);bust();for(const pid of parent.partIds){const t=await getJ('fm:task:'+pid);if(!t||t.status!=='waiting'||t.dependsOn||(t.dependsOnAll&&t.dependsOnAll.length))continue;t.status='queued';await setJ('fm:task:'+t.id,t);if(t.assignee){const a=await getJ('fm:agent:'+t.assignee);if(a)await maybeWakeBot(a,t.id);}}return {status:200,body:{task:parent,parts:await Promise.all(parent.partIds.map(id=>getJ('fm:task:'+id)))}};}
 /* Owner completion notice: email the owner whose own job or plan reached a terminal state.
    Title and outcome only - the result stays in Alter. Destination resolves per task owner
@@ -733,7 +781,10 @@ async function createTaskParts(body,clientRef){const parts=body.parts;if(!Array.
 const OWNER_NOTIFY_MAX_ATTEMPTS = 3;
 async function attemptOwnerNotify(t, state) {
   if (!t || t.ownerNotifiedAt) return { skipped: true };
-  const dest = resolveOwnerDest(t, process.env.OWNER_NOTIFY_EMAILS || process.env.OWNER_NOTIFY_EMAIL || '');
+  const notifyEnv = process.env.OWNER_NOTIFY_EMAILS || process.env.OWNER_NOTIFY_EMAIL || '';
+  // Per-workspace keying: a '<ws>/<createdBy>' entry wins; the bare key applies to the legacy
+  // workspace only, so one deployment's fallback inbox can never receive another workspace's notices.
+  const dest = resolveOwnerDest({ ...t, createdBy: wsId() + '/' + String(t.createdBy || '') }, notifyEnv) || (wsId() === 'legacy' ? resolveOwnerDest(t, notifyEnv) : '');
   const attempts = ((t.ownerNotify && t.ownerNotify.attempts) || 0) + 1;
   if (!dest) { // off or no inbox for this owner: settled silently, never queued for retry
     if (!t.ownerNotifiedAt) { t.ownerNotifiedAt = now(); t.ownerNotify = { at: t.ownerNotifiedAt, status: 'disabled' }; await setJ('fm:task:' + t.id, t); }
@@ -1666,7 +1717,7 @@ async function handleAuth(req, res, path, body) {
     let ws = 'ws' + crypto.randomBytes(6).toString('hex');
     if (body.claim) { if (sha(String(body.claim).trim()) !== LEGACY_CLAIM_HASH || await r(['GET', 'gl:legacy-owner'])) return res.status(400).json({ error: 'That claim code is not valid or was already used' }); ws = 'legacy'; await r(['SET', 'gl:legacy-owner', email]); }
     const salt = crypto.randomBytes(16).toString('hex'); const user = { id: rid('user'), email, salt, hash: crypto.scryptSync(pw, salt, 32).toString('hex'), ws, createdAt: now() };
-    await r(['SET', 'gl:user:' + sha(email), JSON.stringify(user)]); await track('signup', null, ws); await startSession(res, user); return res.json({ ok: true, email, legacy: ws === 'legacy' });
+    await r(['SET', 'gl:user:' + sha(email), JSON.stringify(user)]); await setJ('gl:ws:' + ws, { email, createdAt: user.createdAt }); await track('signup', null, ws); await startSession(res, user); return res.json({ ok: true, email, legacy: ws === 'legacy' });
   }
   if (path === '/auth/login') {
     const raw = await r(['GET', 'gl:user:' + sha(email)]); const u = raw && JSON.parse(raw);
@@ -2035,7 +2086,7 @@ async function fullState() {
      if(parts.some(p=>['queued','waiting','running'].includes(p.status))&&Date.now()-Date.parse(t.progressAt||t.startedAt||t.createdAt||0)>PLAN_STUCK_MS)t.stuck=true; } }
   const cls = agents.length ? await r(['MGET', ...agents.map(a => 'fm:claimSeen:' + a.id)]) : [];
   const connections=await Promise.all(agents.map(connectionState));const conversations=await Promise.all(agents.map(a=>getJ('fm:conversation:'+a.id)));
-  const agentsPub = agents.map((a, i) => ({ ...a, wake: a.wake && a.wake.channel ? { channel: a.wake.channel, declaredAt: a.wake.declaredAt || null, hasSecret: wakeHasSecret(a.wake), mode: a.wake.mode === 'bearer' ? 'bearer' : (a.wake.channel === 'webhook' ? 'hmac' : null), verified: a.wake.channel === 'email' ? !!a.wake.verified : undefined, pending: a.wake.channel === 'email' ? !!a.wake.pending || !wakeEmailAllowed(a.wake.target) : undefined } : null, instantWake: !!(a.status === 'active' && !a.paused && !a.hosted && wakeChannelFor(a)), strengths:effStrengths(a), lastClaimAt: cls[i] || null, visibleRoom:taskRoom(a,tasks), ownerConversation:conversations[i]?.epoch===(a.oauthEpoch||0)?conversations[i]:null, connection:connections[i], spentTodayCents: parseInt(sp[i] || '0', 10), state: sts[i] ? JSON.parse(sts[i]) : null })).filter(a => !a.harness);
+  const agentsPub = (await Promise.all(agents.map(async (a, i) => ({ ...a, wake: a.wake && a.wake.channel ? { channel: a.wake.channel, declaredAt: a.wake.declaredAt || null, hasSecret: wakeHasSecret(a.wake), mode: a.wake.mode === 'bearer' ? 'bearer' : (a.wake.channel === 'webhook' ? 'hmac' : null), verified: a.wake.channel === 'email' ? !!a.wake.verified : undefined, pending: a.wake.channel === 'email' ? !!a.wake.pending || !(await wakeEmailAllowedLive(a.wake.target)) : undefined } : null, instantWake: !!(a.status === 'active' && !a.paused && !a.hosted && (await wakeChannelForLive(a))), strengths:effStrengths(a), lastClaimAt: cls[i] || null, visibleRoom:taskRoom(a,tasks), ownerConversation:conversations[i]?.epoch===(a.oauthEpoch||0)?conversations[i]:null, connection:connections[i], spentTodayCents: parseInt(sp[i] || '0', 10), state: sts[i] ? JSON.parse(sts[i]) : null })))).filter(a => !a.harness);
   const [kill, receipts, events, notes] = await Promise.all([r(['GET', 'fm:kill']), r(['LRANGE', 'fm:receipts', 0, 59]), r(['LRANGE', 'fm:events', 0, 79]), r(['LRANGE', 'fm:notes', 0, 9])]);
   const v = { now: now(), killed: !!kill, actions: ACTIONS, agents: agentsPub, requests: [...pend, ...hist].sort((a, b) => a.createdAt < b.createdAt ? 1 : -1), receipts: parse(receipts), events: parse(events), notes: parse(notes), tasks, kinds: KINDS, providers: PROVIDERS };
   CACHES.set(wsId(), { t: Date.now(), v }); return v;
@@ -2552,6 +2603,24 @@ async function runnerRoutes(req,res,path,body){
 // The link key works on POST /api/link/call only (echo, and act routed through gatewayAct policy). Not on /api/mcp or the runner.
 const BL=(()=>{try{return require('./bot-link.js')}catch{return require('./api/bot-link.js')}})(); // vm-loaded tests resolve from repo root
 const { ownerCompletionNotice, resolveOwnerDest }=(()=>{try{return require('./owner-notify.cjs')}catch{return require('./api/owner-notify.cjs')}})(); // same dual-path load as bot-link
+const MUSE_INSTALL=(()=>{try{return require('./muse-install-assets.cjs')}catch{return require('./api/muse-install-assets.cjs')}})(); // Connect Muse generator templates (%%SELF_ID%% etc. placeholders)
+// ---------- Connect Muse generator: one paste-ready alter-queue-watch install message per bot ----------
+// Renders the proven watcher package with the bot's own id filled in. The legacy workspace keeps its
+// owner-held founder-notes exclusion baked in; every other workspace ships the built-in exclusion
+// empty (its owner adds held ids one per line to exclude_ids). No credential in the message.
+function renderMuseInstall(agent) {
+  const legacy = wsId() === 'legacy';
+  const excl = legacy ? 'task_ce579c6585' : '';
+  const fill = s => String(s).split('%%SELF_ID%%').join(agent.id).split('%%BUILTIN_EXCL%%').join(excl)
+    .split('%%EXCLUDE_PROMPT_ITEM%%').join(legacy
+      ? '2. NEVER claim task_ce579c6585. It is the founder-notes job the owner put on\n   hold on Nov 30. The hook excludes it, so a wake should never name it; if\n   one does, do not claim it and tell the owner the exclusion failed.'
+      : '2. The hook ships with an empty built-in exclusion list; the owner adds held\n   job ids one per line to exclude_ids. If a wake ever names an excluded id,\n   do not claim it and tell the owner the exclusion failed.')
+    .split('%%EXCLUDE_REF_SHORT%%').join(legacy ? 'the excluded founder-notes job outright, verifies' : 'any job id on the exclusion list outright, verifies')
+    .split('%%EXCLUDE_NOTE_LONG%%').join(legacy
+      ? '- HARD EXCLUSION: `task_ce579c6585` (the founder-notes job the owner put on\n  hold Nov 30) can never wake the bot; it is built into the script and more\n  ids can be added one per line to `exclude_ids`. If every queued job is\n  excluded the hook logs `ONLY_EXCLUDED` and stays silent.'
+      : '- The built-in exclusion list ships EMPTY for this install; the owner adds\n  held job ids one per line to `exclude_ids`. If every queued job is excluded\n  the hook logs `ONLY_EXCLUDED` and stays silent.');
+  return fill(MUSE_INSTALL.HEADER) + '\n=== FILE 1 of 2: muse-wake.sh (the hook script, mode 700) ===\n' + fill(MUSE_INSTALL.SCRIPT) + '\n=== FILE 2 of 2: worker-prompt.txt (the hook worker prompt) ===\n' + fill(MUSE_INSTALL.PROMPT) + '\n=== INSTALL STEPS AND CONTRACT ===\n' + fill(MUSE_INSTALL.NOTE) + fill(MUSE_INSTALL.FOOTER);
+}
 const blStore={get:k=>r(['GET',k]),cas:(k,expected,next)=>r(['EVAL',BOTLINK_CAS,1,k,expected,next]),
  add:async(k,v,ms)=>!!(await r(ms?['SET',k,v,'NX','PX',String(ms)]:['SET',k,v,'NX'])),put:(k,v,ms)=>r(ms?['SET',k,v,'PX',String(ms)]:['SET',k,v]),
  incr:k=>r(['INCRBY',k,1]),sadd:(k,v)=>r(['SADD',k,v]),smembers:k=>r(['SMEMBERS',k])};
@@ -2612,7 +2681,7 @@ module.exports = async (req, res) => {
     // box uses, and read a minimal status view to check delegation end to end. Not an owner session: job
     // creation is IP-limited and title-fenced, and no other write opens for it.
     const qaKeyOk=()=>{const k=process.env.ALTER_QA_KEY||'';const h=String(req.headers['x-alter-qa']||'');return k.length>0&&h.length===k.length&&crypto.timingSafeEqual(Buffer.from(h),Buffer.from(k));};
-    if(path==='/qa-status'&&req.method==='GET'){res.setHeader('Cache-Control','no-store');if(!qaKeyOk())return res.status(403).json({error:'qa_auth'});const em=await r(['GET','gl:legacy-owner']);const u=em&&JSON.parse(await r(['GET','gl:user:'+sha(em)])||'null');if(!u||!u.ws)return res.status(500).json({error:'no_owner'});return await als.run({ws:u.ws},async()=>{const qaAgents=(await listAgents()).filter(a=>!a.harness).map(a=>({id:a.id,name:a.name,provider:a.provider,status:a.status,paused:!!a.paused,lastSeen:a.lastSeen||null,pollSec:a.pollSec||null,instantWake:!!(a.status==='active'&&!a.paused&&!a.hosted&&wakeChannelFor(a)),wake:a.wake&&a.wake.channel?{channel:a.wake.channel,verified:!!a.wake.verified}:null}));const qaTasks=(await listTasks()).filter(t=>/^QA[ :\-]/i.test(t.title||'')).map(t=>({id:t.id,title:String(t.title||'').slice(0,120),assignee:t.assignee||null,status:t.status,createdAt:t.createdAt,assignedAt:t.assignedAt||null,startedAt:t.startedAt||null,progressAt:t.progressAt||null,finishedAt:t.finishedAt||null,clientRef:t.clientRef||null,parentId:t.parentId||null,result:t.result?String(t.result).slice(0,400):null}));return res.json({now:now(),agents:qaAgents,tasks:qaTasks});});}
+    if(path==='/qa-status'&&req.method==='GET'){res.setHeader('Cache-Control','no-store');if(!qaKeyOk())return res.status(403).json({error:'qa_auth'});const em=await r(['GET','gl:legacy-owner']);const u=em&&JSON.parse(await r(['GET','gl:user:'+sha(em)])||'null');if(!u||!u.ws)return res.status(500).json({error:'no_owner'});return await als.run({ws:u.ws},async()=>{const qaAgents=await Promise.all((await listAgents()).filter(a=>!a.harness).map(async a=>({id:a.id,name:a.name,provider:a.provider,status:a.status,paused:!!a.paused,lastSeen:a.lastSeen||null,pollSec:a.pollSec||null,instantWake:!!(a.status==='active'&&!a.paused&&!a.hosted&&(await wakeChannelForLive(a))),wake:a.wake&&a.wake.channel?{channel:a.wake.channel,verified:!!a.wake.verified}:null})));const qaTasks=(await listTasks()).filter(t=>/^QA[ :\-]/i.test(t.title||'')).map(t=>({id:t.id,title:String(t.title||'').slice(0,120),assignee:t.assignee||null,status:t.status,createdAt:t.createdAt,assignedAt:t.assignedAt||null,startedAt:t.startedAt||null,progressAt:t.progressAt||null,finishedAt:t.finishedAt||null,clientRef:t.clientRef||null,parentId:t.parentId||null,result:t.result?String(t.result).slice(0,400):null}));return res.json({now:now(),agents:qaAgents,tasks:qaTasks});});}
     if(path==='/tasks'&&req.method==='POST'&&qaKeyOk()){if(await ipRateLimited('qaTasks',String(req.headers['x-forwarded-for']||'').split(',')[0].trim()||'unknown',8,3600))return res.status(429).json({error:'rate_limited',reason:'QA job faucet limit reached for this hour.'});if(!/^QA[ :\-]/i.test(String(body.title||'')))return res.status(400).json({error:'qa_prefix',reason:'QA probe jobs need a title starting with "QA ".'});const em=await r(['GET','gl:legacy-owner']);const u=em&&JSON.parse(await r(['GET','gl:user:'+sha(em)])||'null');if(!u||!u.ws)return res.status(500).json({error:'no_owner'});return await als.run({ws:u.ws},async()=>routes(req,res,path,body,null));}
 if(path==='/authorization/demo'&&req.method==='GET'){res.setHeader('Cache-Control','no-store');return res.json(AUTHZ.demo());}
     if(path==='/founding/count'&&req.method==='GET'){res.setHeader('Cache-Control','no-store');await foundingSeats.reconcile();return res.json({taken:await foundingSeats.total(),limit:1000});}
@@ -2849,6 +2918,7 @@ async function routes(req, res, path, body, agentPre) {
     {const pm=path.match(/^\/agents\/(\w+)\/pairing$/);if(pm&&req.method==='POST'){res.setHeader('Cache-Control','no-store');if(req.headers.origin!==origin)return res.status(403).json({error:'origin'});return send(await issuePairing(pm[1]));}}
     if(path==='/routing'&&req.method==='GET')return res.json(await routing(new URL(req.url,'https://local.invalid').searchParams.get('category')||''));
     if (path === '/state') return res.json(await fullState());
+    if (path === '/connect/muse-install' && req.method === 'GET') { res.setHeader('Cache-Control', 'no-store'); const aid = String(new URL(req.url, 'https://local.invalid').searchParams.get('agent') || ''); const a = aid && (await getJ('fm:agent:' + aid)); if (!a) return res.status(404).json({ error: 'not_found' }); if (String(a.providerId || '') !== 'muse') return res.status(400).json({ error: 'muse_only' }); res.setHeader('content-type', 'text/plain; charset=utf-8'); return res.end(renderMuseInstall(a)); }
     // --- business workspace: owner sources -> evidence-checked proposals -> owner-bounded responsibilities ---
     if (path === '/business/state' && req.method === 'GET') return send({ status: 200, body: await bizState() });
     if (path === '/business/sources' && req.method === 'POST') { if (req.headers.origin !== origin) return res.status(403).json({ error: 'origin' }); return send(await bizSourceAdd(body)); }
