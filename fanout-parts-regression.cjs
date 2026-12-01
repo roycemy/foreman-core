@@ -1,7 +1,7 @@
 // Parallel fan-out plans: one pasted request naming two or more bots (or a collaborative phrase) becomes
 // parallel parts that all start at once, one per bot, plus a final combining part that waits for every
 // answer. Sequential plans and named-segment plans are unchanged. In-memory store, no network.
-const fs=require('fs'),vm=require('vm'),assert=require('assert');const src=fs.readFileSync('api/index.js','utf8')+'\nmodule.exports.t={planTaskParts,createTaskParts,refreshTaskParent,claimTask,completeTask,stopTask,jobDetail,reconcileTaskParents,newTask,setJ,getJ,r,listTasks};';const c={require,module:{exports:{}},process:{env:{}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,c);const f=c.module.exports.t;
+const fs=require('fs'),vm=require('vm'),assert=require('assert');const src=fs.readFileSync('api/index.js','utf8')+'\nmodule.exports.t={planTaskParts,createTaskParts,refreshTaskParent,claimTask,completeTask,stopTask,jobDetail,reconcileTaskParents,newTask,setJ,getJ,r,listTasks,expireUnpickedParallelParts};';const c={require,module:{exports:{}},process:{env:{}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,c);const f=c.module.exports.t;
 const mk=(id,name,extra)=>f.setJ('fm:agent:'+id,{id,name,status:'active',providerId:id,lastSeen:new Date().toISOString(),pollSec:300,permissions:{},limits:{},...extra}).then(()=>f.r(['SADD','fm:agents',id]));
 // tests 1-11 exercise fan-out with the feature flag on and Instinct included; the default-off gates are tested at the end.
 c.process.env.ALTER_FANOUT='1';c.process.env.ALTER_FANOUT_INSTINCT='1';
@@ -99,5 +99,41 @@ c.process.env.ALTER_FANOUT='1';c.process.env.ALTER_FANOUT_INSTINCT='1';
  c.process.env.ALTER_FANOUT_INSTINCT='1';
  const un=await f.planTaskParts({title:'Draft a launch post - everyone'});
  assert(un.parts.slice(0,-1).some(x=>x.assignee==='i'),'ALTER_FANOUT_INSTINCT=1 re-includes Instinct');
- console.log('PASS fan-out parts: @mentions fan out in parallel, combining part waits for every answer, failure stops honestly, phrases target all bots, sequential and single-name paths unchanged, validation and wake flags hold, fan-out flag-gated default off and Instinct gated out by default; no network.');
+ // 13. Pickup deadline: a parallel part unclaimed for over 5 minutes is 'Not run — no pickup' and the combining part releases with the answers that arrived.
+ p=await f.planTaskParts({title:'@Muse @Instinct work on this: compare pricing pages'});
+ out=await f.createTaskParts({title:'@Muse @Instinct work on this: compare pricing pages',parts:p.parts});
+ const kids13=out.body.parts,parent13=out.body.task;
+ const cm13=await f.claimTask({id:'m',status:'active'});assert.equal(cm13.id,kids13[0].id);
+ await f.completeTask({id:'m',status:'active'},cm13.id,{result:'Muse pricing notes'});
+ assert.equal((await f.getJ('fm:task:'+kids13[2].id)).status,'waiting','combine still waits on the unpicked part');
+ const ipart=await f.getJ('fm:task:'+kids13[1].id);ipart.createdAt=new Date(Date.now()-6*60*1000).toISOString();await f.setJ('fm:task:'+kids13[1].id,ipart);
+ await f.expireUnpickedParallelParts();
+ const dead=await f.getJ('fm:task:'+kids13[1].id);
+ assert.equal(dead.status,'failed');assert.equal(dead.result,'Not run — no pickup');assert(dead.notRun,'no-pickup marker set');
+ const syn13=await f.getJ('fm:task:'+kids13[2].id);
+ assert.equal(syn13.status,'queued','combining part released after the pickup deadline');
+ assert(syn13.context.includes('Muse pricing notes'),'combine sees the answer that arrived');
+ assert(syn13.context.includes('Parallel part not run - no pickup'),'combine is told which part never ran');
+ const cs13=await f.claimTask({id:'m',status:'active'});assert.equal(cs13.id,syn13.id);
+ await f.completeTask({id:'m',status:'active'},cs13.id,{result:'Combined with one angle missing'});
+ const fin13=await f.getJ('fm:task:'+parent13.id);
+ assert.equal(fin13.status,'done','a no-pickup alone does not fail the plan');
+ assert(fin13.result.includes('Not run — no pickup'),'the missing part is visible on the parent');
+ // 13b. A real failure still stops the combining part even when another part never picked up.
+ p=await f.planTaskParts({title:'@Muse @Instinct work on this: audit the signup flow'});
+ out=await f.createTaskParts({title:'@Muse @Instinct work on this: audit the signup flow',parts:p.parts});
+ const cm14=await f.claimTask({id:'m',status:'active'});await f.completeTask({id:'m',status:'active'},cm14.id,{status:'failed',result:'Sites unreachable'});
+ const ipart2=await f.getJ('fm:task:'+out.body.parts[1].id);ipart2.createdAt=new Date(Date.now()-6*60*1000).toISOString();await f.setJ('fm:task:'+out.body.parts[1].id,ipart2);
+ await f.expireUnpickedParallelParts();
+ const syn14=await f.getJ('fm:task:'+out.body.parts[2].id);
+ assert.equal(syn14.status,'failed');assert.equal(syn14.result,'Not run: an earlier part stopped.','real failure still stops the combine');
+ // 13c. The sweep never touches fresh parallel parts, claimed parts, or non-parallel queued jobs.
+ p=await f.planTaskParts({title:'@Muse @Instinct work on this: draft launch replies'});
+ out=await f.createTaskParts({title:'@Muse @Instinct work on this: draft launch replies',parts:p.parts});
+ await f.expireUnpickedParallelParts();
+ assert.equal((await f.getJ('fm:task:'+out.body.parts[0].id)).status,'queued','fresh parallel part untouched');
+ const solo=await f.newTask({title:'plain job',brief:'b',assignee:'m'});solo.createdAt=new Date(Date.now()-60*60*1000).toISOString();await f.setJ('fm:task:'+solo.id,solo);
+ await f.expireUnpickedParallelParts();
+ assert.equal((await f.getJ('fm:task:'+solo.id)).status,'queued','non-parallel queued jobs untouched');
+ console.log('PASS fan-out parts: @mentions fan out in parallel, combining part waits for every answer, failure stops honestly, phrases target all bots, sequential and single-name paths unchanged, validation and wake flags hold, fan-out flag-gated default off and Instinct gated out by default, 5-minute pickup deadline releases the combine; no network.');
 })().catch(e=>{console.error(e);process.exit(1)});
