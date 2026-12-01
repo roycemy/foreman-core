@@ -5,7 +5,7 @@
 const fs = require('fs'), vm = require('vm'), path = require('path'), assert = require('assert');
 const read = f => fs.readFileSync(path.join(__dirname, f), 'utf8');
 
-const src = read('api/index.js') + '\nmodule.exports.t={autoclaimInstinctTasks,autoclaimOn,maybeWakeBot,newTask,setJ,getJ,r,listTasks,event};';
+const src = read('api/index.js') + '\nmodule.exports.t={autoclaimInstinctTasks,autoclaimOn,maybeWakeBot,newTask,setJ,getJ,r,listTasks,event,createTaskParts,refreshTaskParent};';
 const sent = [];
 const ctx = { require, module: { exports: {} }, process: { env: { RESEND_API_KEY: 'test-resend', WAKE_EMAIL_FROM: 'wake@alter.test', WAKE_INSTINCT_EMAIL: 'instinct@example.test' } }, global: {}, console,
   fetch: (url, opts) => { sent.push({ url, body: String((opts || {}).body || '') }); return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) }); },
@@ -67,6 +67,30 @@ const ago = s => new Date(Date.now() - s * 1000).toISOString();
   delete ctx.process.env.ALTER_AUTOCLAIM_INSTINCT;
   const out2 = await f.autoclaimInstinctTasks();
   assert.equal(out2.claimed, 0, 'flag off: sweep is a no-op');
+
+  // 7. fan-out release paths (the Boston hole, Dec 1): parts are created with hold:true and released
+  // queued by createTaskParts / refreshTaskParent, NOT by newTask - so autoclaim must fire there too.
+  ctx.process.env.ALTER_AUTOCLAIM_INSTINCT = '1';
+  await f.setJ('fm:task:' + t3.id, { ...(await f.getJ('fm:task:' + t3.id)), status: 'done' }); // Instinct free
+  const fan = await f.createTaskParts({ title: 'real fan-out check', parts: [
+    { title: 'Grok angle', assignee: 'g', botName: 'Grok Bot', parallel: true },
+    { title: 'Instinct angle', assignee: 'i', botName: 'Instinct', parallel: true },
+    { title: 'Combine every part into one answer', assignee: 'i', botName: 'Instinct', combineAfterAll: true },
+  ] });
+  assert.equal(fan.status, 200, 'fan-out created');
+  const [gPart, iPart, cPart] = fan.body.parts;
+  assert.equal((await f.getJ('fm:task:' + gPart.id)).status, 'queued', 'grok angle queued for its own wake');
+  let st = await f.getJ('fm:task:' + iPart.id);
+  assert.equal(st.status, 'running', 'Instinct angle autoclaimed at fan-out release, not left for the 5-minute window');
+  assert.equal(st.claimedBy, 'autoclaimer', 'fan-out part claim stamped');
+  assert.equal((await f.getJ('fm:task:' + cPart.id)).status, 'waiting', 'combine waits on all parts');
+  // finish both angles; the combine release (refreshTaskParent) must autoclaim too
+  await f.setJ('fm:task:' + gPart.id, { ...(await f.getJ('fm:task:' + gPart.id)), status: 'done', result: 'grok angle result' });
+  await f.setJ('fm:task:' + iPart.id, { ...st, status: 'done', result: 'instinct angle result' });
+  await f.refreshTaskParent(fan.body.task.id);
+  st = await f.getJ('fm:task:' + cPart.id);
+  assert.equal(st.status, 'running', 'combine part autoclaimed when refreshTaskParent releases it');
+  assert.equal(st.claimedBy, 'autoclaimer', 'combine claim stamped');
 
   console.log('PASS autoclaim: flag off changes nothing; flag on claims Instinct jobs at announce time with an honest claimedBy stamp, one at a time, never touching other bots; the sweep picks up the next waiting job only when Instinct is free');
 })().catch(e => { console.error(e); process.exit(1); });
