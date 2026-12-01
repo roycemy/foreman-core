@@ -391,7 +391,9 @@
     });
     BB.tasks().forEach(t => { const b = BB.budgetBlock(t); if (b) items.push({ type: 'budget', id: 'budget:' + t.id + ':' + b.id, at: b.at, a: BB.agent(t.assignee), t, r: b }); });
     BB.tasks().filter(t => t.status === 'queued' && !t.assignee).forEach(t => items.push({ type: 'unassigned', id: 'task:' + t.id, at: t.createdAt, t }));
-    const rank = { approval: 0, spend: 0, card: 0, budget: 0, email: 1, reconnect: 1, dark: 1, asleep: 1, unassigned: 2 };
+    /* a job the server failed after repeated dead claims: it will never finish on its own */
+    BB.tasks().filter(t => t.needsAttention).forEach(t => items.push({ type: 'attention', id: 'attn:' + t.id, at: t.finishedAt || t.updatedAt || t.createdAt, a: t.assignee ? BB.agent(t.assignee) : null, t }));
+    const rank = { approval: 0, spend: 0, card: 0, attention: 0, budget: 0, email: 1, reconnect: 1, dark: 1, asleep: 1, unassigned: 2 };
     return items.sort((x, y) => rank[x.type] - rank[y.type] || String(y.at || '').localeCompare(String(x.at || '')));
   };
   /* One summary for the crew pill, the pop-down, the rail and the phone Inbox, all on the 60-second activity rule.

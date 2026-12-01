@@ -880,6 +880,34 @@ async function expireStalledTasks(){await pilotSettleAll();const stale=(await li
   if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
   if(next.assignee)await event(next.assignee,'blocked','Job auto-stopped after 30 minutes without progress: '+next.title,{kind:'BLOCKED',taskId:next.id});});}
  if(changed)bust();}
+const CLAIM_LEASE_MS=Math.max(60000,parseInt(process.env.ALTER_CLAIM_LEASE_MS,10)||1800000);
+const CLAIM_ATTEMPT_MAX=3;
+// A claimed job whose bot never started it (no task event since claim, no open work request, claimant gone quiet)
+// is invisible to the 30-minute stall rule, which needs progress to stop. Break the claim: the job requeues a few
+// times, then fails as needing attention. Jobs with open requests (email, browser, shell) never auto-requeue:
+// side effects cannot be safely retried, so those jobs wait for the 30-minute stall rule or the owner.
+async function leaseRequeueOrphanedTasks(){const stale=(await listTasks()).filter(t=>!t.orchestration&&!t.pilot&&t.status==='running'&&t.claimedAt&&Date.parse(now())-Date.parse(t.claimedAt)>CLAIM_LEASE_MS);let changed=false;
+ for(const t0 of stale){await withJobLock(t0.id,async()=>{const key='fm:task:'+t0.id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t||t.status!=='running'||!t.claimedAt)return;
+  if(Date.parse(now())-Date.parse(t.claimedAt)<=CLAIM_LEASE_MS)return;
+  // Progress since the claim means real work happened: the stall rule owns this job, not the lease.
+  if(Date.parse(t.progressAt||t.startedAt||t.claimedAt)>Date.parse(t.claimedAt))return;
+  // The claimant checked in after the claim: it is alive and in its beat window. Not orphaned.
+  if(t.assignee){const seen=await r(['GET','fm:seen:'+t.assignee]);if(seen&&Date.parse(seen)>Date.parse(t.claimedAt))return;}
+  // Open work requests (email, browser, shell) can have side effects: never auto-requeue these.
+  if(await r(['SCARD','fm:taskreqs:'+t.id]))return;
+  const attempts=t.claimAttempts||1;
+  if(attempts>=CLAIM_ATTEMPT_MAX){
+   const next={...t,status:'failed',result:'Needs attention: claimed '+attempts+' times without ever starting',finishedAt:now(),needsAttention:true};
+   await closeJobGrant(next,'Job failed after '+attempts+' claims without progress; action grant expired');
+   if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
+   await event(null,'needs_attention','Needs attention: "'+next.title+'" was claimed '+attempts+' times without ever starting. Create a fresh job or run it yourself.',{kind:'FAILED',taskId:next.id});
+   if(next.parentId)await refreshTaskParent(next.parentId);return;}
+  const next={...t,status:'queued',leaseBrokenAt:now()};delete next.startedAt;delete next.progressAt;delete next.claimedAt;delete next.claimToken;
+  await closeJobGrant(next,'Claim expired without progress; action grant closed');
+  if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
+  await event(null,'reclaimed','Requeued "'+next.title+'": claimed '+attempts+' time(s) without ever starting. Attempt '+(attempts+1)+' of '+CLAIM_ATTEMPT_MAX+'.',{kind:'WAITING',taskId:next.id});
+  if(next.assignee)await maybeWakeBot(next.assignee,{sourceId:next.id});});}
+ if(changed)bust();}
 async function stopTask(id){return withJobLock(id,async()=>{
  const key='fm:task:'+id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t)return {status:404,body:{error:'Job not found'}};
  if(t.orchestration&&t.status==='running'){for(const cid of t.partIds){const ck='fm:task:'+cid,cr=await r(['GET',ck]),child=cr&&JSON.parse(cr);if(child&&['waiting','queued','running'].includes(child.status)){child.status='failed';child.result='Stopped by owner';child.finishedAt=now();await closeJobGrant(child,'Plan stopped by owner');await r(['EVAL',AGENT_CAS,1,ck,cr,JSON.stringify(child)]);}}await r(['SREM','fm:activePlans',id]);} if(!['running','queued'].includes(t.status)||(t.status==='queued'&&!t.assignee))return {status:409,body:{error:'Only a queued or running job with a bot can be stopped. Refresh.'}};
@@ -1336,10 +1364,11 @@ async function queueGuidance(agent){const q=(await listTasks()).filter(x=>x.assi
 async function claimTask(agent, taskId) { if(agent.status!=='active'||agent.paused||await r(['GET','fm:kill']))return null;await flushDueWakes();await r(['SET','fm:claimSeen:'+agent.id,now(),'EX','604800']);await expireStalledTasks();await reconcileTaskParents();await reassignAsleepQueuedTasks(agent.id);const active=(await listTasks()).find(t=>t.assignee===agent.id&&t.status==='running');if(active)return active;let t = null;
   if (taskId) { const cand = await getJ('fm:task:' + taskId); t = (cand && !cand.orchestration && cand.status === 'queued' && (cand.assignee === agent.id || !cand.assignee)) ? cand : null; } // targeted claim: exact job only, never falls through to the oldest eligible job
   else { const ts = (await listTasks()).filter(t => !t.orchestration && t.status === 'queued' && (t.assignee === agent.id || !t.assignee)).reverse(); t = ts[0]; } if (!t) return null;
-  const key='fm:task:'+t.id,raw=await r(['GET',key]),live=raw&&JSON.parse(raw);if(!live||live.status!=='queued'||(live.assignee&&live.assignee!==agent.id))return null;t.status = 'running'; t.assignee = agent.id; t.startedAt = now(); t.progressAt = t.startedAt;if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(t)])!==1)return null; await event(agent.id, 'task_started', 'Started: ' + t.title, { kind: 'TASK_STARTED', taskId: t.id }); return t; }
+  const key='fm:task:'+t.id,raw=await r(['GET',key]),live=raw&&JSON.parse(raw);if(!live||live.status!=='queued'||(live.assignee&&live.assignee!==agent.id))return null;t.status = 'running'; t.assignee = agent.id; t.startedAt = now(); t.progressAt = t.startedAt; t.claimedAt = t.startedAt; t.claimAttempts = (t.claimAttempts || 0) + 1; t.claimToken = crypto.randomBytes(8).toString('hex'); delete t.leaseBrokenAt; delete t.needsAttention;if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(t)])!==1)return null; await event(agent.id, 'task_started', 'Started: ' + t.title, { kind: 'TASK_STARTED', taskId: t.id }); return t; }
 async function completeTask(agent,id,body){return withJobLock(id,()=>completeTaskUnlocked(agent,id,body));}
 async function completeTaskUnlocked(agent, id, body) { const raw=await r(['GET','fm:task:'+id]),t=raw&&JSON.parse(raw); if (!t || t.orchestration || t.assignee !== agent.id) return { status: 404, body: { error: 'task not found' } };
-  if(t.status==='queued'&&(t.reassignedAt||(t.origin==='chat'&&t.createdBy!==agent.id)))return {status:409,body:{error:'Claim the assigned job before completing it'}};
+  if(body.claimToken&&t.claimToken&&String(body.claimToken)!==t.claimToken)return {status:409,body:{error:'stale_claim_token',reason:'This job was reclaimed after an inactive claim. Claim it again, then complete that claim.'}};
+  if(t.status==='queued'&&(t.leaseBrokenAt||t.reassignedAt||(t.origin==='chat'&&t.createdBy!==agent.id)))return {status:409,body:{error:'Claim the assigned job before completing it'}};
   if (!['running','queued'].includes(t.status)) return {status:409,body:{error:'Task is already terminal',task:t}};
   if (agent.status !== 'active') return { status: 403, body: { error: 'bot_not_active', reason: 'A revoked or inactive bot cannot complete a job' } };
   if (t.pilot && t.status !== 'running') return { status: 409, body: { error: 'Claim the trial job before completing it' } };
@@ -1893,6 +1922,7 @@ async function fullState() {
   { const c = CACHES.get(wsId()); if (c && Date.now() - c.t < 30000) return {...c.v,now:now()}; }
   await expireStalledTasks();
   await reassignAsleepQueuedTasks();
+  await leaseRequeueOrphanedTasks();
   await reconcileTaskParents();
   await flushDueWakes();
   const agents = await listAgents();
