@@ -1144,6 +1144,9 @@ function publicProblems(fields,names){const out=[];
  return out.filter((x,i,a)=>a.findIndex(y=>y.field===x.field&&y.kind===x.kind)===i);}
 // Steps are fixed-vocabulary codes only; the public page renders them from its own word list.
 const PUBLIC_STEPS=['assigned','claimed','actions','approved','denied','blocked','handoff','part_done','delivered','finished','stopped'];
+/* A fan-out with a combine step has ONE answer: the combine part's own result (Royce, Dec 1). The public
+   snapshot carries it for team jobs that produced one; angle parts stay off the public page. */
+function combinedPublicResult(t,kids){if(!t||!t.orchestration)return null;const c=(kids||[]).filter(k=>k&&k.dependsOnAll&&k.dependsOnAll.length&&k.status==='done'&&typeof k.result==='string'&&k.result.trim());return c.length?String(c[c.length-1].result).slice(0,4000):null;}
 function publicSteps(t,requests,receipts,kids){const s=[],at=x=>x&&Number.isFinite(Date.parse(x))?new Date(x).toISOString():null;
  s.push({at:at(t.createdAt),code:'assigned'});if(t.startedAt)s.push({at:at(t.startedAt),code:'claimed'});
  const acts=receipts.filter(x=>x.outcome==='completed'&&!x.requestId);if(acts.length)s.push({at:at(acts[0].at),code:'actions',n:acts.length});
@@ -1165,20 +1168,22 @@ async function publicReceiptReview(taskId,b){
  const problems=publicProblems(fields,names);
  if(problems.length)return {status:400,body:{error:'Remove private details before sharing: '+problems.map(p=>p.kind+' in '+p.field).join(', ')+'.',problems}};
  const started=Date.parse(t.startedAt),ended=Date.parse(t.finishedAt),ms=ended-started,ledger=src.j.receipts.filter(x=>Number.isSafeInteger(x.costCents)&&x.costCents>=0);
- const snapshot={version:2,title:fields.title,summary:fields.summary,template:fields.template,budgetCents:budget,outcome:t.status==='done'?'completed':'failed',
+ const combined=combinedPublicResult(t,src.j.children);
+ const snapshot={version:2,title:fields.title,summary:fields.summary,template:fields.template,budgetCents:budget,outcome:t.status==='done'?'completed':'failed',combined,
   elapsedSeconds:Number.isFinite(started)&&Number.isFinite(ended)&&ms>=0?Math.round(ms/1000):null,
   reportedModelCostUsd:t.modelCostUsd!=null&&Number.isFinite(Number(t.modelCostUsd))?Math.round(Number(t.modelCostUsd)*1e6)/1e6:null,externalCost:null,
   ledgerCents:ledger.length?ledger.reduce((v,x)=>v+x.costCents,0):null,trackedActions:src.j.receipts.length,
   approvals:src.j.requests.filter(q=>['approved','executed','failed'].includes(q.status)).length,
   steps:publicSteps(t,src.j.requests,src.j.receipts,src.j.children),
-  provenance:'Outcome and model costs are reported by the bot, not verified. Title, description and template were written and reviewed by the owner. Elapsed is wall-clock time, not active work time. The gateway ledger covers retained linked actions only; it is not provider spending or a complete job cost.'};
+  provenance:'Outcome and model costs are reported by the bot, not verified. Title, description and template were written and reviewed by the owner. Elapsed is wall-clock time, not active work time. The gateway ledger covers retained linked actions only; it is not provider spending or a complete job cost.'+(combined?' The combined answer is the combine part\'s own result, included at the owner\'s request; Alter has not checked it.':'')};
  const reviewId=crypto.randomBytes(18).toString('hex'),expiresAt=new Date(Date.now()+600000).toISOString();
  await setJ('fm:publicReview:'+reviewId,{snapshot,hash:sha(JSON.stringify(snapshot)),taskId,sourceHash:src.hash,expiresAt});await r(['EXPIRE','fm:publicReview:'+reviewId,600]);
  return {status:200,body:{reviewId,expiresAt,snapshot,hash:sha(JSON.stringify(snapshot)),suggestedBudgetCents:suggestedBudgetCents(t,src.j.receipts),audience:'Anyone with the link, for '+PUBLIC_TTL_DAYS+' days or until you revoke it. People who already saw or copied it keep what they saw.'}};}
 // Suggested budget for the review form, before the owner writes anything public.
 async function publicReceiptDraft(taskId){const src=await publicSource(taskId);if(!src||!['done','failed'].includes(src.j.task.status))return {status:404,body:{error:'A finished job is required'}};return {status:200,body:{suggestedBudgetCents:suggestedBudgetCents(src.j.task,src.j.receipts),title:'',summary:'',template:''}};}
 /* One-tap share: every public word is GENERATED from non-private facts only - bot names, step count, status, elapsed time,
-   approval count and the recorded budget. Job text, titles, results, links, paths and credentials are never copied in.
+   approval count and the recorded budget - plus, for a team job with a combine step, the combine part's own result as the
+   combined answer (owner-requested, Dec 1). Other job text, titles, links, paths and credentials are never copied in.
    Bot names are allowed here because the owner asked for them; people names and job titles stay checked and excluded. */
 function generatedPublicFields(t,kids,agents,approvals,budgetCents){
  const nameOf=id=>{const a=agents.find(x=>x.id===id);return a?String(a.name||'').trim():null;};
@@ -1203,12 +1208,13 @@ async function publicReceiptAuto(taskId){
  const problems=publicProblems({title:fields.title,summary:fields.summary,template:fields.template},[t.title,...src.j.children.map(k=>k.title)]);
  if(problems.length)return {status:400,body:{error:'The generated text tripped a privacy check ('+problems.map(p=>p.kind+' in '+p.field).join(', ')+'). Nothing was published.'}};
  const started=Date.parse(t.startedAt),ended=Date.parse(t.finishedAt),ms=ended-started,ledger=src.j.receipts.filter(x=>Number.isSafeInteger(x.costCents)&&x.costCents>=0);
- const snapshot={version:2,title:fields.title,summary:fields.summary,template:fields.template,budgetCents:fields.budgetCents,outcome:t.status==='done'?'completed':'failed',
+ const combined=combinedPublicResult(t,src.j.children);
+ const snapshot={version:2,title:fields.title,summary:fields.summary,template:fields.template,budgetCents:fields.budgetCents,outcome:t.status==='done'?'completed':'failed',combined,
   elapsedSeconds:Number.isFinite(started)&&Number.isFinite(ended)&&ms>=0?Math.round(ms/1000):null,
   reportedModelCostUsd:t.modelCostUsd!=null&&Number.isFinite(Number(t.modelCostUsd))?Math.round(Number(t.modelCostUsd)*1e6)/1e6:null,externalCost:null,
   ledgerCents:ledger.length?ledger.reduce((v,x)=>v+x.costCents,0):null,trackedActions:src.j.receipts.length,approvals,
   steps:publicSteps(t,src.j.requests,src.j.receipts,src.j.children),
-  provenance:'Outcome and model costs are reported by the bot, not verified. Title, description and template were generated from non-private facts (bot names, step count, status, timing) and published in one tap by the owner. Elapsed is wall-clock time, not active work time. The gateway ledger covers retained linked actions only; it is not provider spending or a complete job cost.'};
+  provenance:'Outcome and model costs are reported by the bot, not verified. Title, description and template were generated from non-private facts (bot names, step count, status, timing) and published in one tap by the owner. Elapsed is wall-clock time, not active work time. The gateway ledger covers retained linked actions only; it is not provider spending or a complete job cost.'+(combined?' The combined answer is the combine part\'s own result, included at the owner\'s request; Alter has not checked it.':'')};
  const token=crypto.randomBytes(24).toString('hex'),publishedAt=now(),expiresAt=new Date(Date.now()+PUBLIC_TTL_DAYS*86400000).toISOString();
  await setJ('gl:publicReceipt:'+token,{snapshot,hash:sha(JSON.stringify(snapshot)),ownerWs:wsId(),taskId:t.id,revoked:false,publishedAt,expiresAt});await r(['EXPIRE','gl:publicReceipt:'+token,PUBLIC_TTL_DAYS*86400]);
  await r(['SADD','fm:publicReceipts',token]);
