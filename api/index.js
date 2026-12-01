@@ -755,6 +755,7 @@ async function reassignAsleepQueuedTasks(claimantId) {
     if (t0.status !== 'queued' || !t0.assignee || t0.assignedBy || t0.assignee === claimantId) continue;
     const a = await getJ('fm:agent:' + t0.assignee);
     if (!a || a.status !== 'active' || a.paused || a.hosted || a.harness) continue;
+    if (a.keepQueue) continue; // a keepQueue bot's waiting jobs are never moved, asleep or not (owner-set, e.g. Muse while pickup is manual)
     if ((t0.reassignments || []).filter(x => x.by === 'auto-asleep').length >= ASLEEP_FALLBACK_MAX) continue;
     const win = botFreshnessWindowMs(a), age = nowMs - Date.parse(t0.assignedAt || t0.createdAt || 0);
     if (age < win) continue; // grace: the bot gets one full cadence window to claim a fresh job
@@ -765,6 +766,7 @@ async function reassignAsleepQueuedTasks(claimantId) {
       if (!t || t.status !== 'queued' || t.assignee !== t0.assignee) return;
       const from = await getJ('fm:agent:' + t.assignee);
       if (!from || from.status !== 'active' || from.paused) return;
+      if (from.keepQueue) return;
       const stillBusy = tasks.some(x => x.assignee === from.id && x.status === 'running');
       if (botAwake(from, Date.now()) && stillBusy) return;
       const pick = await freshRoutingPick(t.category || '', [t.assignee]);
@@ -2753,7 +2755,7 @@ async function routes(req, res, path, body, agentPre) {
       }finally{if(await r(['GET',lockKey])===lock)await r(['DEL',lockKey]);}
     }}
     if (path === '/agents' && req.method === 'POST') { if(foreign())return res.status(403).json({error:'origin'}); const c = await createAgent(body.name, body.role, body.provider); return res.json(c); }
-    if ((m = path.match(/^\/agents\/(\w+)\/(revoke|restore|permissions|limits|room|pause|strengths)$/)) && req.method === 'POST') { if(foreign())return res.status(403).json({error:'origin'});
+    if ((m = path.match(/^\/agents\/(\w+)\/(revoke|restore|permissions|limits|room|pause|strengths|keepqueue)$/)) && req.method === 'POST') { if(foreign())return res.status(403).json({error:'origin'});
       const op=m[2];
       const rooms={ops:'Execution Center',sales:'Outreach Center',marketing:'Creative / Marketing',finance:'Research Center',support:'Outreach Center',lounge:'Lounge'};
       if(op==='room' && !Object.prototype.hasOwnProperty.call(rooms,body.room))return res.status(400).json({error:'Choose a valid room'});
@@ -2771,6 +2773,7 @@ async function routes(req, res, path, body, agentPre) {
         if(op==='permissions'){a.permissions={...(a.permissions||{}),[body.action]:body.mode};}
         if(op==='limits'){a.limits={perActionCents:body.perActionCents==null?null:+body.perActionCents,dailyCents:body.dailyCents==null?null:+body.dailyCents};}
         if(op==='pause'){if(body.on){a.paused=true;a.pausedAt=now();}else{delete a.paused;delete a.pausedAt;}}
+        if(op==='keepqueue'){if(body.on){a.keepQueue=true;a.keepQueueAt=now();}else{delete a.keepQueue;delete a.keepQueueAt;}}
       });if(!a)return res.status(404).json({error:'not found'});
       if (m[2] === 'revoke') { await event(a.id, 'revoked', `Owner revoked ${a.name}'s access`); 
         // pending requests of this agent are cancelled immediately
@@ -2781,6 +2784,7 @@ async function routes(req, res, path, body, agentPre) {
       if(op==='strengths')await event(a.id,'strengths_changed','Best at: '+(effStrengths(a).join(', ')||'nothing declared'),{strengths:effStrengths(a)});
       if(op==='room')await event(a.id,'room_changed','Moved to '+rooms[a.room],{room:a.room});
       if(op==='pause')await event(a.id,body.on?'paused':'resumed',body.on?'Owner paused '+a.name:'Owner resumed '+a.name,{source:'owner'});
+      if(op==='keepqueue')await event(a.id,'keepqueue_changed',body.on?('Owner pinned '+a.name+"'s queue: waiting jobs are never auto-moved while it is asleep"):('Owner unpinned '+a.name+"'s queue: the asleep fallback may move waiting jobs again"),{source:'owner'});
       return res.json(op === 'restore' ? { agent: a, needsNewKey } : { agent: a });
     }
     if ((m = path.match(/^\/agents\/(\w+)\/remove$/)) && req.method === 'POST') { if(foreign())return res.status(403).json({error:'origin'}); const a = await getJ('fm:agent:' + m[1]); if (!a || a.live) return res.status(400).json({ error: 'cannot remove' }); await updateAgent(a.id,x=>{x.status='revoked';x.revokedAt=now();x.oauthEpoch=(x.oauthEpoch||0)+1;}); bust(); await r(['SREM', 'fm:agents', a.id]); await r(['DEL', 'fm:secret:' + a.id]); await r(['DEL', 'gl:wakeDue:' + a.id]); await r(['SREM', 'gl:wakeDueSet', a.id]); return res.json({ removed: true }); }
