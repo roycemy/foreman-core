@@ -9,7 +9,7 @@
 const fs=require('fs'),vm=require('vm'),path=require('path'),assert=require('assert'),crypto=require('crypto');
 const M=require('./public/js/work-model.js');
 const API=path.join(__dirname,'api/index.js'),src=fs.readFileSync(API,'utf8')+'\nmodule.exports.t={setJ,getJ,sha,als,createAgent,r};';
-const sends=[];const ctx={require:require('module').createRequire(API),module:{exports:{}},process:{env:{RESEND_API_KEY:'re_synthetic',WAKE_EMAIL_FROM:'Alter <wake@mail.example>',WAKE_CUSTOM_EMAIL:'bot@example.com'}},global:{},console:{log(){},warn(){},error(){}},
+const sends=[];const ctx={require:require('module').createRequire(API),module:{exports:{}},process:{env:{RESEND_API_KEY:'re_synthetic',WAKE_EMAIL_FROM:'Alter <wake@mail.example>',ALTER_EMAIL_ALLOWED_TO:'bot@example.com'}},global:{},console:{log(){},warn(){},error(){}},
  fetch:async(u,o)=>{sends.push(String(u));return {ok:true,status:200,json:async()=>({})};},setTimeout,clearTimeout,URL,AbortSignal,Buffer};
 vm.runInNewContext(src,ctx);const h=ctx.module.exports,f=h.t,sha=f.sha;
 async function http(method,url,{key,cookie,body}={}){let o;const headers={host:'localhost',origin:'http://localhost'};if(key)headers.authorization='Bearer '+key;if(cookie)headers.cookie='fm_sess='+cookie;const res={setHeader(){},status(c){this.c=c;return this},json(j){o={code:this.c||200,j}},send(b){o={code:this.c||200,j:b}},end(){o={code:204}}};await h({method,url,headers,body:body||{}},res);return o;}
@@ -18,6 +18,7 @@ async function http(method,url,{key,cookie,body}={}){let o;const headers={host:'
  const A=await mkWs('ws_vis','ckA'),B=await mkWs('ws_other','ckB');const inW=(w,fn)=>f.als.run({ws:w.ws},fn);
  const bot=async(w,n)=>{const b=await inW(w,()=>f.createAgent(n,'x','custom',false,{preset:'balanced'}));return {id:b.agent.id,key:b.key};};
  const G=await bot(A,'Grok Bot'),Mu=await bot(A,'Muse');const own=(w,m,u,b)=>http(m,u,{cookie:w.ck,body:b});
+ for(const x of [G,Mu]) await inW(A,async()=>{const a=await f.getJ('fm:agent:'+x.id);a.wake={channel:'email',target:'bot@example.com',verified:true,declaredAt:new Date().toISOString()};await f.setJ('fm:agent:'+x.id,a);}); // declared allowlisted targets: the env fallback is legacy-workspace only
  const list=async w=>inW(w,()=>f.r(['LRANGE','fm:tasklist',0,99]));
  // ---- retry-safe creation
  const ref='ref-0123456789abcdef';const t1=await own(A,'POST','/api/tasks',{title:'Review it',assignee:G.id,clientRef:ref});assert.equal(t1.code,200);assert.ok(!t1.j.duplicate);assert.equal(sends.length,1,'first creation wakes the bot once');
