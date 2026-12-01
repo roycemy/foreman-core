@@ -26,6 +26,16 @@ jobs:
           for v in KV_REST_API_URL KV_REST_API_TOKEN UPSTASH_REDIS_REST_URL UPSTASH_REDIS_REST_TOKEN; do
             if [ -n "${!v}" ]; then echo "$v is set; CI must use the in-memory store"; exit 1; fi
           done
+      - name: Syntax-check public/js
+        # Browser scripts have no test import: parse them so a syntax error can
+        # never ship blank again (the Dec 1 /hq blank was a misquote in app.js).
+        run: |
+          set -u
+          failed=0
+          for f in $(git ls-files 'public/js/*.js'); do
+            node --check "$f" || failed=1
+          done
+          if [ "$failed" -ne 0 ]; then echo "public/js syntax check failed"; exit 1; fi
       - run: npm ci --ignore-scripts
       - name: Regression suite
         run: |
