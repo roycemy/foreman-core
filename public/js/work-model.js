@@ -136,17 +136,19 @@
     const t = run.task, now = ctx.now;
     /* a handoff chain shows every hop including the job that started it, in order, as one finished item */
     const chain = !t.orchestration && run.parts.length > 0, seq = t.orchestration ? run.parts : (chain ? [t, ...run.parts] : []);
-    const parts = seq.map((p, i) => ({ id: p.id, n: (p.partIndex != null ? p.partIndex : i) + 1, title: p.title, phase: phaseOf(p), bot: (botOf(p, ctx) || {}).name || null, result: p.result == null ? '' : String(p.result), finishedAtMs: ms(p.finishedAt) }));
+    const parts = seq.map((p, i) => ({ id: p.id, n: (p.partIndex != null ? p.partIndex : i) + 1, title: p.title, phase: phaseOf(p), bot: (botOf(p, ctx) || {}).name || null, result: p.result == null ? '' : String(p.result), finishedAtMs: ms(p.finishedAt), combine: !!(p.dependsOnAll && p.dependsOnAll.length) }));
     const done = parts.filter(p => p.phase === 'done').length;
     const status = run.status;
     const kind = parts.length ? 'parts' : !t.orchestration ? 'single' : 'summary_only';
     const text = kind === 'single' ? (t.result == null ? '' : String(t.result)) : kind === 'summary_only' ? String(t.result || '') : '';
     /* a chain's last finished hop IS the final answer the earlier steps fed into; show it as one, with every step below */
     const lastDone = chain ? parts.filter(p => p.phase === 'done').slice(-1)[0] : null;
-    const final = lastDone ? { bot: lastDone.bot, result: lastDone.result } : null;
+    /* a fan-out's combine part IS the answer; the angle parts fed it and stay behind the process toggle */
+    const combDone = !chain && t.orchestration ? parts.filter(p => p.combine && p.phase === 'done').slice(-1)[0] : null;
+    const final = lastDone ? { bot: lastDone.bot, result: lastDone.result } : combDone ? { bot: combDone.bot, result: combDone.result, combined: true } : null;
     return { id: run.id, title: t.title, status, finishedAtMs: run.finishedAtMs, bots: [...new Set((parts.length ? parts.map(p => p.bot) : [(botOf(t, ctx) || {}).name || null]).filter(Boolean))],
       kind, chain, final, text, parts, partsDone: done, partsTotal: t.orchestration ? (t.partIds || []).length : (parts.length || 1), partsMissing: run.partsMissing,
-      note: kind === 'parts' ? (chain && final ? 'The last step produced the final answer. Every step\'s own result is shown below, in order.' : 'No single combined answer was produced. Each part\'s own result is shown, in order.') : kind === 'summary_only' ? 'The individual parts are no longer available; this is the plan\'s own saved summary.' : '',
+      note: kind === 'parts' ? (chain && final ? 'The last step produced the final answer. Every step\'s own result is shown below, in order.' : final && final.combined ? 'The final part combined every angle into this one answer. The individual angles are under How it got done.' : 'No single combined answer was produced. Each part\'s own result is shown, in order.') : kind === 'summary_only' ? 'The individual parts are no longer available; this is the plan\'s own saved summary.' : '',
       sources: urlsIn(kind === 'parts' ? parts.map(p => p.result).join('\n') : text) };
   }
 
