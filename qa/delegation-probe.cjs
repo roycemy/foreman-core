@@ -118,6 +118,10 @@ async function api(path, opts) {
     if (!p) {
       if (terminal.has(job.status) && job.status === 'done') { verdict = 'NOT-DELEGATED'; detail = 'lead finished without giving this bot a part'; }
       else { verdict = 'NO-PART-YET'; detail = 'no sub-job appeared for this bot inside the window'; }
+    } else if (p.assignee && p.assignee !== a.id) {
+      const who = (liveAgents.find(x => x.id === p.assignee) || {}).name || p.assignee;
+      verdict = 'REASSIGNED'; detail = 'server handed this part to ' + who + ' (' + p.status + (p.status === 'done' ? ': ' + String(p.result || '').slice(0, 80) : '') + ') - ' + a.name + ' never ran it';
+      if (p.status === 'done') finishedParts++;
     } else if (p.status === 'done') { verdict = 'OK'; detail = 'answered' + (p.result ? ': ' + p.result.slice(0, 120) : ''); finishedParts++; }
     else if (['failed', 'dismissed'].includes(p.status)) { verdict = 'DROP'; detail = 'part ' + p.status; drops++; }
     else if (p.status === 'running') { verdict = 'RUNNING'; detail = 'claimed, still running at window close'; }
@@ -142,7 +146,7 @@ async function api(path, opts) {
   md += '| Bot | Connected | Task | Verdict | Detail |\n|---|---|---|---|---|\n';
   for (const l of lines) md += '| ' + [l.bot, l.connected, l.task, l.verdict, (l.detail || '').replace(/\|/g, '/')].join(' | ') + ' |\n';
   md += '\nOne job was filed to the lead (' + lead.name + '); the brief required delegating a "QA collab part" sub-job to every other active bot and combining their answers. ' +
-    'Verdicts: OK = claimed and finished. NOT-DELEGATED = lead finished but left this bot out. MANUAL = no automatic pickup path (email wake unverified); queued for a manual run in the bot app - expected, not a drop. AWAITING-PICKUP = queued for a bot with no instant wake. DROP = should have picked up but did not. ' +
+    'Verdicts: OK = claimed and finished. NOT-DELEGATED = lead finished but left this bot out. MANUAL = no automatic pickup path (email wake unverified); queued for a manual run in the bot app - expected, not a drop. REASSIGNED = the server handed the part to another bot (sleeper reassignment); that bot executed it - the named bot never ran it. AWAITING-PICKUP = queued for a bot with no instant wake. DROP = should have picked up but did not. ' +
     'Window: ' + WINDOW_MIN + ' min. Parts finished: ' + finishedParts + '/' + others.length + '.\n';
   md += '\n## Timing per step\n\n| Step | Span | Seconds |\n|---|---|---|\n';
   for (const t of timing) md += '| ' + t.stage + ' | ' + t.detail + ' | ' + fmt(t.secs) + ' |\n';
