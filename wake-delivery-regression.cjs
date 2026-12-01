@@ -5,7 +5,7 @@
 // Offline, in-memory store (which ignores TTLs, so the throttle's expiry is simulated by deleting its key), outbound calls stubbed.
 const fs=require('fs'),vm=require('vm'),path=require('path'),assert=require('assert'),crypto=require('crypto');
 const API=path.join(__dirname,'api/index.js'),src=fs.readFileSync(API,'utf8')+'\nmodule.exports.t={r,setJ,getJ,sha,als,createAgent,enc,dec};';
-const out=[],logs=[];const env={RESEND_API_KEY:'re_synthetic',WAKE_EMAIL_FROM:'Alter <wake@mail.example>',WAKE_CUSTOM_EMAIL:'custom-bot@example.com',WAKE_MUSE_EMAIL:'muse-inbox@example.com'};
+const out=[],logs=[];const env={RESEND_API_KEY:'re_synthetic',WAKE_EMAIL_FROM:'Alter <wake@mail.example>',ALTER_EMAIL_ALLOWED_TO:'custom-bot@example.com,muse-inbox@example.com,instinct-inbox@example.com'};
 const ctx={require:require('module').createRequire(API),module:{exports:{}},process:{env},global:{},console:{log:(...a)=>logs.push(a.join(' ')),warn:(...a)=>logs.push(a.join(' ')),error:(...a)=>logs.push(a.join(' '))},
  fetch:async(u,o)=>{out.push({u:String(u),o});return {ok:true,status:202,json:async()=>({id:'x'})};},setTimeout,clearTimeout,URL,AbortSignal,Buffer};
 vm.runInNewContext(src,ctx);const h=ctx.module.exports,f=h.t,mem=ctx.global.__mem;const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
@@ -17,6 +17,7 @@ const expireThrottle=id=>mem.kv.delete('gl:wake:'+id); // what Redis does after 
  await f.setJ('gl:user:'+sha('o@w.example'),{id:'u',email:'o@w.example',ws});await f.setJ('gl:sess:'+sha('ck'),{uid:'u',email:'o@w.example',ws});
  const bot=async(n,prov)=>{const b=await inW(()=>f.createAgent(n,'x',prov||'custom',false,{preset:'balanced'}));return {id:b.agent.id,key:b.key};};
  const A=await bot('Assigner'),B=await bot('Assignee'),M=await bot('Muse','muse');
+ for(const [b,to] of [[B,'custom-bot@example.com'],[M,'muse-inbox@example.com']]) await inW(async()=>{const a=await f.getJ('fm:agent:'+b.id);a.wake={channel:'email',target:to,verified:true,declaredAt:new Date().toISOString()};await f.setJ('fm:agent:'+b.id,a);}); // declared allowlisted targets: the WAKE_<PROVIDER>_EMAIL env fallback is legacy-workspace only
  // ---- T1: work.assign wakes the assignee (it used to send nothing)
  await inW(async()=>{const a=await f.getJ('fm:agent:'+A.id);a.permissions={...a.permissions,'work.assign':'AUTO'};await f.setJ('fm:agent:'+A.id,a);});
  const wa=await http('POST','/api/gateway/act',{key:A.key,body:{action:'work.assign',params:{assignee:B.id,title:'Hand this over',source_id:'s1'}}});assert.equal(wa.code,200,JSON.stringify(wa.j));
@@ -36,8 +37,8 @@ const expireThrottle=id=>mem.kv.delete('gl:wake:'+id); // what Redis does after 
  for(let i=0;i<4;i++){const c=await http('GET','/api/gateway/tasks/next',{key:B.key});if(c.j.task)await http('POST','/api/gateway/tasks/'+c.j.task.id+'/complete',{key:B.key,body:{result:'ok'}});}
  const n0=emails('custom-bot@example.com').length;expireThrottle(B.id);const due=mem.kv.get('gl:wakeDue:'+B.id);if(due)mem.kv.set('gl:wakeDue:'+B.id,JSON.stringify({...JSON.parse(due),dueAt:Date.now()-1}));
  await owner('GET','/api/state');assert.equal(emails('custom-bot@example.com').length,n0,'no follow-up when nothing is waiting any more');
- // ---- T6: any provider can use WAKE_<PROVIDER>_EMAIL; Muse included; a malformed value is ignored; a declared target wins
- const mj=await owner('POST','/api/tasks',{title:'Muse job',assignee:M.id});assert.equal(emails('muse-inbox@example.com').length,1,'Muse woken through WAKE_MUSE_EMAIL');
+ // ---- T6: declared targets work for any provider, Muse included; a malformed env fallback changes nothing; a declared target wins
+ const mj=await owner('POST','/api/tasks',{title:'Muse job',assignee:M.id});assert.equal(emails('muse-inbox@example.com').length,1,'Muse woken at its declared inbox');
  const mjId=(mj.j.task||mj.j).id,mBody=JSON.parse(emails('muse-inbox@example.com')[0].o.body).text;
  assert.ok(mBody.includes(' Job: '+mjId+'.')&&mBody.includes('task_id: '+mjId),'an env-fallback email wake names the exact job to claim (it used to arrive bare)');
  assert.ok(!mBody.includes('Muse job'),'the env-fallback wake still carries no job content beyond its id');
@@ -45,7 +46,7 @@ const expireThrottle=id=>mem.kv.delete('gl:wake:'+id); // what Redis does after 
  assert.equal(nt.assignee,M.id,'a title naming Muse routes to Muse');
  assert.equal(nt.assignedBy,'owner','owner-named assignment is recorded as the owner choice: the asleep sweep never moves it');
  assert.ok(/^You named Muse\./.test(nt.routingReason||''),'routing reason says the owner named the bot');
- env.WAKE_MUSE_EMAIL='not an address';expireThrottle(M.id);const n1=out.length;await owner('POST','/api/tasks',{title:'Muse job 2',assignee:M.id});assert.equal(out.filter(x=>x.u==='https://api.resend.com/emails').length,out.slice(0,n1).filter(x=>x.u==='https://api.resend.com/emails').length,'malformed env inbox: no send');
+ env.WAKE_MUSE_EMAIL='not an address';expireThrottle(M.id);const n1=emails('muse-inbox@example.com').length;await owner('POST','/api/tasks',{title:'Muse job 2',assignee:M.id});assert.equal(emails('muse-inbox@example.com').length,n1+1,'a malformed env inbox changes nothing: the declared target still gets the wake');
  // ---- T5: owner sets a Bearer-mode webhook (Grok Bot routine); stored encrypted; never shown or logged
  const TOK='synthetic-bearer-'+crypto.randomBytes(12).toString('hex'),G=await bot('Grok Bot','grok');
  assert.equal((await owner('POST','/api/agents/'+G.id+'/wake',{mode:'bearer',url:'https://evil.example/hook',token:TOK})).code,400,'other hosts refused');
@@ -68,7 +69,8 @@ const expireThrottle=id=>mem.kv.delete('gl:wake:'+id); // what Redis does after 
  await inW(async()=>{const a=await f.getJ('fm:agent:'+H.id);a.wake.secretEnc='bad.cipher.text';await f.setJ('fm:agent:'+H.id,a);});expireThrottle(H.id);await owner('POST','/api/tasks',{title:'Broken secret',assignee:H.id});
  assert.ok((await inW(()=>f.r(['LRANGE','fm:events',0,20]))).map(x=>JSON.parse(x)).some(e=>e.type==='wake_failed'&&e.agentId===H.id&&/unreadable/.test(e.text)),'unreadable secret: wake_failed event naming the fix');
  // ---- T1: trial jobs are woken too (source on creation, caption bot on approval), and the wake carries no transcript or package text
- {const P=await bot('Picker','instinct'),C=await bot('Captioner','muse');env.WAKE_INSTINCT_EMAIL='instinct-inbox@example.com';env.WAKE_MUSE_EMAIL='muse-inbox@example.com';expireThrottle(C.id);
+ {const P=await bot('Picker','instinct'),C=await bot('Captioner','muse');
+  for(const [b,to] of [[P,'instinct-inbox@example.com'],[C,'muse-inbox@example.com']]) await inW(async()=>{const a=await f.getJ('fm:agent:'+b.id);a.wake={channel:'email',target:to,verified:true,declaredAt:new Date().toISOString()};await f.setJ('fm:agent:'+b.id,a);});expireThrottle(C.id);
   const TR='[0:05] Intro SECRETLINE.\n[1:10] The hinge sags because the post leans.';
   const c=await owner('POST','/api/pilots',{sourceAgentId:P.id,targetAgentId:C.id,transcript:TR,sourceInstructions:'Pick.',targetTitle:'Captions',targetInstructions:'One each.',confirmed:true});assert.equal(c.code,201,JSON.stringify(c.j));
   const pw=emails('instinct-inbox@example.com');assert.equal(pw.length,1,'trial source job wakes its bot');assert.ok(!/SECRETLINE|hinge/.test(pw[0].o.body),'no transcript text in the wake');
@@ -77,5 +79,5 @@ const expireThrottle=id=>mem.kv.delete('gl:wake:'+id); // what Redis does after 
   assert.equal((await owner('POST','/api/requests/'+pr.j.request_id+'/approve',{detailsHash:v.package.fingerprint})).j.request.status,'executed');
   const cw=emails('muse-inbox@example.com');assert.equal(cw.length,before+1,'the approved caption job wakes its bot');assert.ok(!/hinge|SECRETLINE/.test(cw[cw.length-1].o.body),'no package text in the wake');}
  for(const s of [TOK,SEC])assert.ok(!logs.join('\n').includes(s),'no token or secret in logs');
- console.log('PASS wake delivery: work.assign wakes the assignee (content-free); a second wake inside 30 s is deferred (owner-visible), coalesced per bot, sent exactly once after the window across concurrent flush points, and dropped if nothing waits; WAKE_<PROVIDER>_EMAIL works for any provider incl. Muse, malformed values ignored; Bearer-mode webhook validated, sent with Authorization: Bearer, stored encrypted, absent from state and logs; trial source and caption jobs woken without any transcript or package text; legacy plaintext whsec secret still signs, the confirmed owner migration encrypts it with identical signatures and is idempotent; an unreadable secret fails as an owner-visible event');
+ console.log('PASS wake delivery: work.assign wakes the assignee (content-free); a second wake inside 30 s is deferred (owner-visible), coalesced per bot, sent exactly once after the window across concurrent flush points, and dropped if nothing waits; declared per-bot inboxes work for any provider incl. Muse and a malformed env fallback changes nothing; Bearer-mode webhook validated, sent with Authorization: Bearer, stored encrypted, absent from state and logs; trial source and caption jobs woken without any transcript or package text; legacy plaintext whsec secret still signs, the confirmed owner migration encrypts it with identical signatures and is idempotent; an unreadable secret fails as an owner-visible event');
 })().catch(e=>{console.error(e);process.exit(1)});

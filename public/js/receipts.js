@@ -20,8 +20,8 @@
     return {
       bot: { name: t.orchestration?'Your team':bot.name, initials: t.orchestration?'T':BB.initials(bot.name), color: BB.avColor(bot) },
       at: t.finishedAt || t.createdAt,
-      headline: t.orchestration ? (t.status==='done'?'Your team finished all parts':t.status==='failed'?'This plan stopped':'Your team is working through the parts') : t.status === 'failed' ? bot.name + ' stopped after ' + BB.durWords(ms) : bot.name + ' finished this in ' + BB.durWords(ms),
-      lede: t.brief ? t.title + '. ' + t.brief : t.title,
+      headline: t.orchestration ? (t.status==='done'?'Your team finished all parts':t.status==='failed'?'This plan stopped':'Your team is working through the parts') : t.status === 'failed' ? bot.name + ' stopped after ' + BB.durWords(ms) : t.status === 'done' ? bot.name + ' finished this in ' + BB.durWords(ms) : bot.name + ' is still working on this',
+      lede: (() => { const ti = String(t.title || ''), br = String(t.brief || ''); const head = ti.slice(0, 40).replace(/\u2026$/, ''); if (!br) return ti; if (head && br.startsWith(head)) return br; return ti + '. ' + br; })(),
       artifact: lines.length ? { title: lines[0].replace(/^\d+[.)]\s*/, '').slice(0, 90), text: lines.slice(1).join(' · ').slice(0, 220), words, name: t.title, full: t.result } : null,
       costUsd: (() => { const all = [t, ...(j.children || [])].map(x => x.modelCostUsd).filter(x => x != null); return all.length ? all.reduce((x, y) => x + y, 0) : null; })(), showCost: true,
       approvals: j.timeline.filter(s => /^Owner approved/.test(s.text)).length, durationMs: ms,
