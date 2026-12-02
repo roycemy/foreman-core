@@ -50,6 +50,7 @@ const BOSTON='Research 5 Boston-area startups that would benefit from a control 
  // 4. owner-named bots keep the angle fan-out even when the asks are separated
  p=await f.planTaskParts({title:'Grok find the top 5 AI agent tools launched this month, Muse summarize each in one line, Instinct say which overlap with Alter'});
  assert.equal(p.method,'fan-out','named bots stay angles');assert.equal(p.parts.length,4);
+ assert.ok(p.parts.slice(0,3).every(x=>x.title===x.botName+' angle'),'angle parts get short distinct labels, not the full prompt repeated');
  // 5. a single-ask collab phrase keeps the angle fan-out
  p=await f.planTaskParts({title:'every bot review our pricing page'});
  assert.equal(p.method,'fan-out','single-ask collab stays angles');
