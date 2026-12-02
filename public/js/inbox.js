@@ -131,6 +131,8 @@
   /* ---------- phone home: chat with the team (Royce, Dec 1). The owner's prompt is a bubble; bot activity and the
      combined answer arrive as bubbles with the office-floor characters; parts stay inside the receipt behind a tap. ---------- */
   const chatSeen = new Set();
+  /* In-place expansion for finished answers in the feed (Royce, Dec 2): the answer and what-it-did open under the bubble, no navigation away. */
+  const ansExp = new Set(), didExp = new Set();
   let chatPending = null; let chatBusy = false; // optimistic owner bubble until the created job lands in state
     const ncard = i => {
       const g = i.a ? BB.glyph(i.a) : '';
@@ -179,9 +181,12 @@
       }
       if (t.status === 'done') {
         const comb = t.orchestration ? [...kids].reverse().find(k => k.status === 'done' && k.result) : (t.result ? t : null);
-        const body = comb && comb.result ? esc(String(comb.result).slice(0, 280)) + (String(comb.result).length > 280 ? '\u2026' : '') : 'Done. Tap for the details.';
+        const full = comb && comb.result ? String(comb.result) : '';
+        const long = full.length > 280, open = ansExp.has(t.id), didOpen = didExp.has(t.id);
+        const body = full ? esc(open ? full : full.slice(0, 280)) + (!open && long ? '\u2026' : '') : 'Done. The receipt has the details.';
         const av = t.orchestration ? `<span class="chfig duoav" aria-hidden="true">${BB.duo(who, 's28')}</span>` : fig(who[0], false);
-        out += `<div class="msg bot${fresh('a-' + t.id)}" data-receipt="${t.id}" role="button" tabindex="0">${av}<div class="bub ans"><b>${t.orchestration ? 'The combined answer' : esc((who[0] || {}).name || 'Done')}</b><span>${body}</span><small>Tap for the full answer and how it got done</small></div></div>`;
+        const did = t.orchestration && kids.length > 1 ? `<button class="wlink" type="button" data-did="${t.id}" aria-expanded="${didOpen}">${didOpen ? 'Hide what it did \u2191' : 'What it did \u2193'}</button>${didOpen ? `<ol class="didsteps">${kids.map(k => { const ka = k.assignee && BB.agent(k.assignee); return `<li><b>${esc(ka ? ka.name : 'A bot')}</b> ${esc(k.title)} <small>${esc(k.status === 'done' ? 'finished' : k.status)}</small></li>`; }).join('')}</ol>` : ''}` : '';
+        out += `<div class="msg bot${fresh('a-' + t.id)}">${av}<div class="bub ans"><b>${t.orchestration ? 'The combined answer' : esc((who[0] || {}).name || 'Done')}</b><span style="white-space:pre-wrap">${body}</span><div class="ansacts">${long ? `<button class="wlink" type="button" data-ans="${t.id}" aria-expanded="${open}">${open ? 'Show less \u2191' : 'Show all \u2193'}</button>` : ''}${did}<a class="wlink" href="#receipts/${t.id}">Open the receipt</a></div></div></div>`;
       } else if (failed.length && !active.length) {
         out += `<div class="msg bot${fresh('f-' + t.id)}" data-receipt="${t.id}" role="button" tabindex="0">${fig(who[0], false)}<div class="bub act"><b>${t.orchestration ? 'The team' : esc((who[0] || {}).name || 'A bot')}</b> didn't finish this. <small>Tap for details</small></div></div>`;
       }
@@ -203,6 +208,8 @@
     v.querySelectorAll('.swipe').forEach(bindSwipe);
     const connect=v.querySelector('[data-empty-connect]');if(connect)connect.onclick=()=>BB.openConnect();
     v.querySelectorAll('[data-receipt]').forEach(r => { const open = () => BB.go('#receipts/' + r.dataset.receipt); r.onclick = open; r.onkeydown = e => { if (e.key === 'Enter') open(); }; });
+    body.querySelectorAll('[data-ans]').forEach(b => b.onclick = () => { const id = b.dataset.ans; ansExp.has(id) ? ansExp.delete(id) : ansExp.add(id); paintPhone(); });
+    body.querySelectorAll('[data-did]').forEach(b => b.onclick = () => { const id = b.dataset.did; didExp.has(id) ? didExp.delete(id) : didExp.add(id); paintPhone(); });
     if (added) v.scrollTop = v.scrollHeight;
     const goF = v.querySelector('[data-go-floor]'); if (goF) goF.onclick = () => BB.go('#floor');
     v.querySelectorAll('.mobile-bot').forEach(b => b.onclick = () => BB.openInspector(b.dataset.bot));
