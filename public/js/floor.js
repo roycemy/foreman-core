@@ -245,10 +245,34 @@ function figureSVG(a,opts){opts=opts||{};const e=opts.cast!=null?BB.CAST[opts.ca
     });
     if(r.walk===token){r.el.classList.remove('walk');draw(r);place()}
   }
+  const queuedTask = a => BB.tasks().some(x => x.assignee === a.id && x.status === 'queued');
+  const paceable = a => queuedTask(a) && !BB.runningTask(a) && !BB.isGhost(a) && !BB.withOwner(a) && BB.presence(a) !== 'revoked' && !a.paused && !BB.S.killed && !['reconnect', 'dark', 'msg', 'late'].includes(BB.botState(a).kind);
+  /* Ambient queue pacing: a bot with a real queued job stands and, every 20-40 s, takes a slow walk a few steps
+     from its desk and back. Movement is tied only to a real queued task: it stops the moment the job is claimed,
+     starts running, or goes away. Reduced motion or a hidden tab: the bot just stands, no pacing. */
+  function pace(r, a, home) {
+    if (!paceable(a) || BB.reduced()) { if (r.paceT) { clearTimeout(r.paceT); r.paceT = 0; } return; }
+    if (r.paceT || r.pacing) return;
+    r.paceT = setTimeout(async () => {
+      r.paceT = 0;
+      const still = () => paceable(a) && !r.away && !BB.reduced() && !document.hidden;
+      if (!still() || r.el.classList.contains('walk')) return;
+      r.pacing = true;
+      try {
+        const room = BB.roomOf(a), b = BOXW[room] || BOXW.ops, w = P2W(r.x, r.y);
+        const nx = Math.min(Math.max(w[0] + (Math.random() * 10 - 5), b[0] + 2), b[2] - 2);
+        const ny = Math.min(Math.max(w[1] + (Math.random() * 10 - 5), b[1] + 2), b[3] - 2);
+        const p = W2P(nx, ny);
+        await walkTo(r, p[0], p[1]);
+        if (still()) await walkTo(r, home.p[0], home.p[1]);
+      } finally { r.pacing = false; }
+      pace(r, a, home);
+    }, 20000 + Math.random() * 20000);
+  }
   function draw(r) {
     const a = BB.agent(r.id); if (!a) return;
     const ghost = BB.isGhost(a), s = BB.botState(a), walking = r.el.classList.contains('walk') && !BB.reduced();
-    const pose = BB.withOwner(a) && !walking && r.tk && r.tk.startsWith('call') ? 'sit' : walking ? 'walk' : (!r.away && r.tk && r.tk.startsWith('home') && !ghost && s.kind !== 'reconnect' ? 'sit' : 'stand');
+    const pose = BB.withOwner(a) && !walking && r.tk && r.tk.startsWith('call') ? 'sit' : walking ? 'walk' : (!r.away && !(queuedTask(a) && !BB.runningTask(a)) && r.tk && r.tk.startsWith('home') && !ghost && s.kind !== 'reconnect' ? 'sit' : 'stand');
     r.el.dataset.idle = String(s.kind !== 'run'); r.el.dataset.activity = BB.withOwner(a) ? 'replying' : pose === 'sit' ? 'working' : 'idle';
     /* real signals only: never reconnected (key expired), went dark, or Muse with no job (acts when messaged). Static closed eyes and Zs, no loop. */
     const asleep = !ghost && !walking && ['reconnect', 'dark', 'msg', 'late'].includes(s.kind);
@@ -287,8 +311,9 @@ function figureSVG(a,opts){opts=opts||{};const e=opts.cast!=null?BB.CAST[opts.ca
       r.el.setAttribute('aria-label', a.name + ': ' + BB.statusLine(a) + (BB.sleeping && BB.sleeping(a) ? '. Open connection setup' : '. Open details'));
       const moved = r.tk !== t.k || !r.tp || Math.abs(r.tp[0] - t.p[0]) + Math.abs(r.tp[1] - t.p[1]) > .3;
       r.tk = t.k; r.tp = t.p;
-      if (r.x == null) setPos(r, t.p[0], t.p[1], 0); else if (moved && !r.away) walkTo(r, t.p[0], t.p[1]);
+      if (r.x == null) setPos(r, t.p[0], t.p[1], 0); else if (moved && !r.away && !r.pacing) walkTo(r, t.p[0], t.p[1]);
       draw(r);
+      pace(r, a, t);
       /* design pack v3: walk-gather-carry only on a real running job; crate leaves with the job */
       const rt = BB.runningTask(a);
       if (rt) {if(!r.el.querySelector('.crate')&&BB.CRATE)r.el.querySelector('.body').insertAdjacentHTML('beforeend',BB.CRATE);r.el.classList.add('has-desk-crate');}
