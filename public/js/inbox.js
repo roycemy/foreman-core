@@ -179,9 +179,9 @@
       }
       if (t.status === 'done') {
         const comb = t.orchestration ? [...kids].reverse().find(k => k.status === 'done' && k.result) : (t.result ? t : null);
-        const body = comb && comb.result ? esc(String(comb.result).slice(0, 900)) + (String(comb.result).length > 900 ? '\u2026' : '') : 'Done. Tap for the details.';
+        const body = comb && comb.result ? esc(String(comb.result).slice(0, 280)) + (String(comb.result).length > 280 ? '\u2026' : '') : 'Done. Tap for the details.';
         const av = t.orchestration ? `<span class="chfig duoav" aria-hidden="true">${BB.duo(who, 's28')}</span>` : fig(who[0], false);
-        out += `<div class="msg bot${fresh('a-' + t.id)}" data-receipt="${t.id}" role="button" tabindex="0">${av}<div class="bub ans"><b>${t.orchestration ? 'The combined answer' : esc((who[0] || {}).name || 'Done')}</b><span>${body}</span><small>Tap for how it got done</small></div></div>`;
+        out += `<div class="msg bot${fresh('a-' + t.id)}" data-receipt="${t.id}" role="button" tabindex="0">${av}<div class="bub ans"><b>${t.orchestration ? 'The combined answer' : esc((who[0] || {}).name || 'Done')}</b><span>${body}</span><small>Tap for the full answer and how it got done</small></div></div>`;
       } else if (failed.length && !active.length) {
         out += `<div class="msg bot${fresh('f-' + t.id)}" data-receipt="${t.id}" role="button" tabindex="0">${fig(who[0], false)}<div class="bub act"><b>${t.orchestration ? 'The team' : esc((who[0] || {}).name || 'A bot')}</b> didn't finish this. <small>Tap for details</small></div></div>`;
       }
