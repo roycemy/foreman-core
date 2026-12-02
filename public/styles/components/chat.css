@@ -1,0 +1,46 @@
+/* phone home: chat with the team (Royce, Dec 1). Bubbles, bot characters, gentle motion. */
+#v-inbox .chatlog{padding:18px 14px calc(var(--h-tabs) + 84px);display:flex;flex-direction:column;gap:10px}
+#v-inbox .msg{display:flex;gap:8px;max-width:92%;align-self:flex-start}
+#v-inbox .msg.own{align-self:flex-end;flex-direction:column;align-items:flex-end;gap:2px;max-width:85%}
+#v-inbox .msg .bub{background:#fff;border:1px solid var(--line);border-radius:18px 18px 18px 4px;padding:10px 14px;font-size:15px;line-height:1.4;box-shadow:0 1px 2px rgba(18,18,18,.05)}
+#v-inbox .msg.own .bub{background:#121212;color:#FBFBF9;border:0;border-radius:18px 18px 4px 18px}
+#v-inbox .msg.own.sending .bub{opacity:.55}
+#v-inbox .msg .mt{font-size:11px;color:var(--ink-3,#8C8C86);padding-right:6px}
+#v-inbox .msg .bub b{display:block;font-size:13px;margin-bottom:1px}
+#v-inbox .msg .bub.ans span{display:block;white-space:pre-wrap}
+#v-inbox .msg .bub small{display:block;margin-top:6px;font-size:11px;color:var(--ink-3,#8C8C86)}
+#v-inbox .msg[data-receipt]{cursor:pointer}
+#v-inbox .msg[data-receipt]:active .bub{transform:scale(.985)}
+#v-inbox .msg .bub{transition:transform .12s ease}
+#v-inbox .msg.in{animation:chatIn .32s cubic-bezier(.2,.9,.3,1.08) both}
+@keyframes chatIn{from{opacity:0;transform:translateY(12px) scale(.96)}to{opacity:1;transform:none}}
+
+/* small office character as the chat avatar; pulses gently while the bot works */
+#v-inbox .chfig{position:relative;flex:none;width:38px;height:38px;border-radius:50%;align-self:flex-end;
+  background:color-mix(in srgb,var(--av,#8C8C86) 16%,#fff);border:1px solid color-mix(in srgb,var(--av,#8C8C86) 40%,#fff)}
+#v-inbox .chfig svg.figure{position:absolute;left:50%;bottom:-1px;transform:translateX(-50%);height:46px;width:auto;overflow:visible}
+#v-inbox .chfig.duoav{display:grid;place-items:center;background:#fff}
+#v-inbox .chfig.working::after{content:'';position:absolute;inset:-4px;border-radius:50%;border:2px solid var(--av,#8C8C86);animation:chpulse 1.5s ease-out infinite}
+@keyframes chpulse{0%{transform:scale(.85);opacity:.9}100%{transform:scale(1.3);opacity:0}}
+
+/* typing/working dots */
+#v-inbox .dots{display:inline-flex;gap:3px;margin-left:6px;vertical-align:middle}
+#v-inbox .dots i{width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.25;animation:chdot 1.2s infinite}
+#v-inbox .dots i:nth-child(2){animation-delay:.15s}
+#v-inbox .dots i:nth-child(3){animation-delay:.3s}
+@keyframes chdot{0%,60%,100%{opacity:.25;transform:translateY(0)}30%{opacity:1;transform:translateY(-3px)}}
+
+/* the ask bar above the tab bar */
+#v-inbox .chatbar{position:fixed;left:12px;right:12px;bottom:calc(var(--h-tabs) + 10px);display:flex;gap:8px;z-index:40}
+#v-inbox .chatbar .in{flex:1;height:46px;border-radius:23px;border:1px solid var(--line);background:#fff;padding:0 16px;font:inherit;font-size:15px;box-shadow:0 2px 10px rgba(18,18,18,.06)}
+#v-inbox .chatbar .send{flex:none;width:46px;height:46px;border-radius:50%;background:#121212;color:#FBFBF9;border:0;font-size:18px;line-height:1;display:grid;place-items:center;transition:transform .12s ease}
+#v-inbox .chatbar .send:active{transform:scale(.92)}
+#v-inbox .chatbar.busy .send{opacity:.45}
+#v-inbox .chatnone{padding-top:24px}
+
+@media (prefers-reduced-motion:reduce){
+  #v-inbox .msg.in{animation:none}
+  #v-inbox .chfig.working::after{animation:none;opacity:.4;transform:none}
+  #v-inbox .dots i{animation:none;opacity:.6}
+  #v-inbox .msg .bub,#v-inbox .chatbar .send{transition:none}
+}
