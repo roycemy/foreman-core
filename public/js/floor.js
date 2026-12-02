@@ -444,6 +444,6 @@ function figureSVG(a,opts){opts=opts||{};const e=opts.cast!=null?BB.CAST[opts.ca
   setInterval(() => { if (BB.S && !document.hidden) place(); }, 15000);
   window.HQ_FLOOR = { W2P, P2W, route, fit, PJ };
   /* design pack v3 hooks: the work cycle and the meeting-room handoff reuse the floor's own walk and projection */
-  BB.W2P = W2P; BB.PJ = PJ; BB.F = F; BB.walkTo = walkTo; BB.setPos = setPos; BB.floorDraw = draw;
+  BB.W2P = W2P; BB.PJ = PJ; BB.F = F; BB.walkTo = walkTo; BB.setPos = setPos; BB.floorDraw = draw; BB.figureSVG = figureSVG;
   BB.propPoint = (room, i) => { room = room === 'support' ? 'sales' : room; const sl = (SLOTS[room] || SLOTS.ops)[i] || (SLOTS[room] || SLOTS.ops)[0], pr = typeOf(room).props, f = FOOT[pr[i % pr.length]] || [3, 3]; return W2P(sl[0] + f[0] + 1.2, sl[1] + f[1] / 2); };
 })();
