@@ -30,6 +30,14 @@
 #v-inbox .dots i:nth-child(3){animation-delay:.3s}
 @keyframes chdot{0%,60%,100%{opacity:.25;transform:translateY(0)}30%{opacity:1;transform:translateY(-3px)}}
 
+
+/* in-place answer + what-it-did expansion under a finished bubble (Royce, Dec 2) */
+#v-inbox .msg .bub.ans .wlink{display:inline-block;margin-top:6px;min-height:32px}
+#v-inbox .didsteps{margin:6px 0 0;padding:0 0 0 2px;list-style:none;border-left:2px solid var(--line)}
+#v-inbox .didsteps li{padding:5px 0 5px 10px;font-size:13.5px;line-height:1.35}
+#v-inbox .didsteps li b{display:inline;font-size:13.5px;margin:0}
+#v-inbox .didsteps li small{display:block;margin-top:1px;font-size:11px;color:var(--ink-3,#8C8C86)}
+
 /* the ask bar above the tab bar */
 #v-inbox .chatbar{position:fixed;left:12px;right:12px;bottom:calc(var(--h-tabs) + 10px);display:flex;gap:8px;z-index:40}
 #v-inbox .chatbar .in{flex:1;height:46px;border-radius:23px;border:1px solid var(--line);background:#fff;padding:0 16px;font:inherit;font-size:16px;box-shadow:0 2px 10px rgba(18,18,18,.06)}
