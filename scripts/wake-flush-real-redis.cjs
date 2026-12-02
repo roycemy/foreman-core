@@ -49,7 +49,9 @@ function resp(port){const sock=net.createConnection({host:'127.0.0.1',port});let
  const results=[];const ok=(name,detail)=>{results.push(['PASS',name,detail||'']);console.log('PASS',name,detail?'— '+detail:'');};
  const I1=load(),I2=load();const sha=s=>require('crypto').createHash('sha256').update(s).digest('hex');
  {const hz=await call(I1,'GET','/api/health');assert.equal(hz.j.store,'upstash');ok('store adapter','two app instances → REST shim → redis-server');}
- const ws='ws_flush';await I1.f.setJ('gl:user:'+sha('o@flush.example'),{id:'u',email:'o@flush.example',ws});await I1.f.setJ('gl:sess:'+sha('ck'),{uid:'u',email:'o@flush.example',ws});
+ // Env wake fallbacks (WAKE_*_EMAIL) are legacy-workspace only since per-user wake scoping; like the other env-fallback
+ // regressions, this proof runs its bot in the legacy workspace so the env inbox applies.
+ const ws='legacy';await I1.f.setJ('gl:user:'+sha('o@flush.example'),{id:'u',email:'o@flush.example',ws});await I1.f.setJ('gl:sess:'+sha('ck'),{uid:'u',email:'o@flush.example',ws});
  const own=(app,m,u,b)=>call(app,m,u,{cookie:'ck',body:b});
  const bot=(await I1.f.als.run({ws},()=>I1.f.createAgent('Idle bot','x','custom',false,{preset:'balanced'}))).agent.id;
  // ---- real time, real TTLs: the second assignment is deferred; then no request reaches either instance
