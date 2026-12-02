@@ -128,14 +128,11 @@
   BB.on(paintRail);
   $('#ibtn').onclick = e => { e.stopPropagation(); if (BB.openPop) return BB.togglePop(); rail.classList.contains('on') ? BB.closeRail() : BB.openRail(); };
 
-  /* ---------- phone Inbox: home screen. Needs you, then today's jobs. ---------- */
-  function paintPhone() {
-    const v = $('#v-inbox'); if (!v || !v.classList.contains('on')) return;
-    const needs = BB.needsYou(), jobs = BB.jobs(), today = new Date(); today.setHours(0, 0, 0, 0);
-    const todays = jobs.filter(t => Date.parse(jobAt(t)) >= today || ['running', 'queued'].includes(t.status)).slice(0, 30);
-    const sum = BB.teamSummary();
-    const sub = BB.offline ? 'Connection unavailable. Showing the last update.' : !sum.calm ? sum.parts.join(' · ') : sum.running ? sum.running + ' running' : 'Nothing on you';
-    const card = i => {
+  /* ---------- phone home: chat with the team (Royce, Dec 1). The owner's prompt is a bubble; bot activity and the
+     combined answer arrive as bubbles with the office-floor characters; parts stay inside the receipt behind a tap. ---------- */
+  const chatSeen = new Set();
+  let chatPending = null; // optimistic owner bubble until the created job lands in state
+    const ncard = i => {
       const g = i.a ? BB.glyph(i.a) : '';
       const kav = i.a ? `<span class="kav" style="--av:${BB.avColor(i.a)}">${esc(BB.initials(i.a.name))}${g}</span>` : '<span class="kav merch">?</span>';
       let t = esc(BB.itemTitle(i)), l = '', b = '';
@@ -155,24 +152,77 @@
       l = esc(i.a.name) + ' lost access' + (i.at ? ' ' + esc(BB.ago(i.at)) + (BB.ago(i.at) === 'just now' ? '' : ' ago') : '');
       return `<div class="kr" data-item="${esc(i.id)}">${kav}<div class="t"><b>Reconnect ${esc(i.a.name)}</b><small>${l}</small></div><button class="b out" type="button" style="height:36px;border-radius:11px" data-rec="${i.a.id}">Reconnect</button></div>`;
     };
-    const jrow = t => {
-      const who = BB.jobWho(t), s = BB.jobStatus(t), a = who[0];
-      const kav = who.length > 1 ? BB.duo(who, 's28') : a ? `<span class="kav" style="--av:${BB.avColor(a)}">${esc(BB.initials(a.name))}${t.status === 'running' ? BB.glyph(a) : ''}</span>` : '<span class="kav merch">?</span>';
-      const meta = (who.length ? who.map(x => x.name).join(' + ') : 'Unassigned') + ' · ' + (t.status === 'running' && t.startedAt ? 'started ' + BB.ago(t.startedAt) + (BB.ago(t.startedAt) === 'just now' ? '' : ' ago') : BB.ago(jobAt(t)) + (/min|h$/.test(BB.ago(jobAt(t))) ? ' ago' : '')) + (BB.fallbackNote(t) ? ' · ' + BB.fallbackNote(t) : '');
-      const right = t.orchestration ? '<span class="r">'+t.partIds.filter(id=>BB.task(id)&&BB.task(id).status==='done').length+'/'+t.partIds.length+' parts</span>' : s.word === 'Unassigned' ? `<span class="assign"><button class="b out sm" type="button" data-assign="${t.id}">Assign ▾</button></span>` : `<span class="r">${s.word}</span>`;
-      return `<div class="kr" role="button" tabindex="0" data-job="${t.id}">${kav}<div class="t"><b>${esc(t.title)}</b><small>${esc(meta)}</small></div>${right}</div>`;
-    };
-    v.innerHTML = `<div class="kh"><h1>Your HQ</h1><div class="end">${BB.work ? BB.work.btnHTML('wphone') : ''}<button class="plus" type="button" aria-label="New job" data-newjob>${BB.ICON.plus}</button>${BB.acctAv ? BB.acctAv() : ''}</div></div><div class="ks">${esc(sub)}</div>
-      ${needs.length ? `<div class="kl">Needs you</div>${needs.map(card).join('')}` : ''}
-      <div class="kl" style="padding-top:${needs.length ? 28 : 8}px">Jobs today</div>${todays.length ? todays.map(jrow).join('') : `<div class="ks" style="padding-top:4px">${BB.offline ? (BB.S ? 'Job updates are unavailable. This is the last saved view.' : 'Jobs could not load. Workspace status is unavailable, not confirmed empty.') : 'No jobs today. Tap + to ask the team for something.'}</div>`}
-      <div class="mobile-team-head"><h2>Your team</h2><button class="link" type="button" data-go-floor>View animated floor ↗</button></div><div class="mobile-team">${BB.agents().filter(a=>!a.harness).map(a=>`<button type="button" class="mobile-bot" data-bot="${esc(a.id)}">${BB.av(a,'s28')}<span><b>${esc(a.name)}</b><small>${esc(BB.statusLine(a))}</small></span><span aria-hidden="true">↗</span></button>`).join('')||(BB.offline?'<p class="ks">Team status is unavailable. Try again when the connection returns.</p>':'<div class="ks"><p>Connect the bot you already use to try a real task.</p><button class="b ink" type="button" data-empty-connect style="margin-top:14px;min-height:44px">Connect a bot</button></div>')}</div>`;
+  function paintPhone() {
+    const v = $('#v-inbox'); if (!v || !v.classList.contains('on')) return;
+    const needs = BB.needsYou(), sum = BB.teamSummary();
+    const sub = BB.offline ? 'Connection unavailable. Showing the last update.' : !sum.calm ? sum.parts.join(' \u00b7 ') : sum.running ? sum.running + ' running' : 'Nothing on you';
+    const orchPart = t => { const p = t.parentId && BB.task(t.parentId); return !!(p && p.orchestration); };
+    const jobs = BB.jobs().filter(t => !orchPart(t)).slice().sort((x, y) => String(x.createdAt).localeCompare(String(y.createdAt))).slice(-15);
+    if (chatPending && (jobs.some(t => t.title === chatPending.title) || Date.now() - chatPending.at > 20000)) chatPending = null;
+    let added = 0;
+    const fresh = bid => { if (chatSeen.has(bid)) return ''; chatSeen.add(bid); if (chatSeen.size > 600) chatSeen.clear(); added++; return ' in'; };
+    const fig = (a, working) => a ? `<span class="chfig${working ? ' working' : ''}" style="--av:${BB.avColor(a)}" aria-hidden="true">${BB.figureSVG ? BB.figureSVG(a, { pose: 'stand' }) : BB.av(a, 's28')}</span>` : '';
+    const dots = '<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+    const clusters = [];
+    if (chatPending) clusters.push(`<div class="msg own sending"><div class="bub">${esc(chatPending.title)}</div></div>`);
+    for (const t of jobs) {
+      const parts = t.orchestration ? (t.partIds || []).map(id => BB.task(id)).filter(Boolean) : [];
+      const kids = parts.length ? parts : [t];
+      const who = BB.jobWho(t);
+      const ago = BB.ago(jobAt(t));
+      let out = `<div class="msg own${fresh('o-' + t.id)}"><div class="bub">${esc(t.title)}</div><div class="mt">${esc(ago)}${/min|h$/.test(ago) ? ' ago' : ''}</div></div>`;
+      const active = kids.filter(k => ['queued', 'running', 'waiting'].includes(k.status));
+      const failed = kids.filter(k => ['failed', 'stopped'].includes(k.status));
+      for (const k of active) {
+        const a = k.assignee && BB.agent(k.assignee);
+        out += `<div class="msg bot${fresh('w-' + k.id + '-' + k.status)}">${fig(a, k.status === 'running')}<div class="bub act"><b>${esc(a ? a.name : 'A bot')}</b> ${k.status === 'running' ? 'is working' + dots : 'is up next'}</div></div>`;
+      }
+      if (t.status === 'done') {
+        const comb = t.orchestration ? [...kids].reverse().find(k => k.status === 'done' && k.result) : (t.result ? t : null);
+        const body = comb && comb.result ? esc(String(comb.result).slice(0, 900)) + (String(comb.result).length > 900 ? '\u2026' : '') : 'Done. Tap for the details.';
+        const av = t.orchestration ? `<span class="chfig duoav" aria-hidden="true">${BB.duo(who, 's28')}</span>` : fig(who[0], false);
+        out += `<div class="msg bot${fresh('a-' + t.id)}" data-receipt="${t.id}" role="button" tabindex="0">${av}<div class="bub ans"><b>${t.orchestration ? 'The combined answer' : esc((who[0] || {}).name || 'Done')}</b><span>${body}</span><small>Tap for how it got done</small></div></div>`;
+      } else if (failed.length && !active.length) {
+        out += `<div class="msg bot${fresh('f-' + t.id)}" data-receipt="${t.id}" role="button" tabindex="0">${fig(who[0], false)}<div class="bub act"><b>${t.orchestration ? 'The team' : esc((who[0] || {}).name || 'A bot')}</b> didn't finish this. <small>Tap for details</small></div></div>`;
+      }
+      clusters.push(out);
+    }
+    const noBots = !BB.agents().length;
+    v.innerHTML = `<div class="kh"><h1>Your HQ</h1><div class="end">${BB.work ? BB.work.btnHTML('wphone') : ''}${BB.acctAv ? BB.acctAv() : ''}</div></div><div class="ks">${esc(sub)}</div>
+      ${needs.length ? `<div class="kl">Needs you</div>${needs.map(ncard).join('')}` : ''}
+      <div class="chatlog" id="chatlog">${clusters.length ? clusters.join('') : `<div class="ks chatnone">${noBots ? 'Connect the bot you already use, then ask it something below.' : 'No jobs yet. Ask the team for something below.'}</div>${noBots ? '<div style="padding:10px 0"><button class="b ink" type="button" data-empty-connect style="min-height:44px">Connect a bot</button></div>' : ''}</div>`}</div>
+      <div class="mobile-team-head"><h2>Your team</h2><button class="link" type="button" data-go-floor>View animated floor \u2197</button></div><div class="mobile-team">${BB.agents().filter(a=>!a.harness).map(a=>`<button type="button" class="mobile-bot" data-bot="${esc(a.id)}">${BB.av(a,'s28')}<span><b>${esc(a.name)}</b><small>${esc(BB.statusLine(a))}</small></span><span aria-hidden="true">\u2197</span></button>`).join('')||(BB.offline?'<p class="ks">Team status is unavailable. Try again when the connection returns.</p>':'')}</div>
+      <form class="chatbar" id="chatbar"><input class="in" id="chat-in" maxlength="120" autocomplete="off" enterkeyhint="send" placeholder="Ask the team\u2026" aria-label="Ask the team"><button class="send" type="submit" aria-label="Send">\u2191</button></form>`;
     BB.bindItems(v, needs.concat(BB.onYou()));
-    v.querySelector('[data-newjob]').onclick = () => BB.newJob();
-    v.querySelector('[data-go-floor]').onclick = () => BB.go('#floor');
-    const connect=v.querySelector('[data-empty-connect]');if(connect)connect.onclick=()=>BB.openConnect();
-    v.querySelectorAll('.mobile-bot').forEach(b=>b.onclick=()=>BB.openInspector(b.dataset.bot));
-    v.querySelectorAll('[data-job]').forEach(r => r.onclick = e => { if (e.target.closest('.assign')) return; const t = BB.task(r.dataset.job), who = t && BB.jobWho(t);if(t&&t.orchestration)return BB.go('#receipts/'+t.id); if (who && who.length) BB.openInspector(who[0].id, { job: t.id }); });
     v.querySelectorAll('.swipe').forEach(bindSwipe);
+    const connect=v.querySelector('[data-empty-connect]');if(connect)connect.onclick=()=>BB.openConnect();
+    v.querySelectorAll('[data-receipt]').forEach(r => { const open = () => BB.go('#receipts/' + r.dataset.receipt); r.onclick = open; r.onkeydown = e => { if (e.key === 'Enter') open(); }; });
+    if (added) v.scrollTop = v.scrollHeight;
+    const goF = v.querySelector('[data-go-floor]'); if (goF) goF.onclick = () => BB.go('#floor');
+    v.querySelectorAll('.mobile-bot').forEach(b => b.onclick = () => BB.openInspector(b.dataset.bot));
+    const form = v.querySelector('#chatbar'), inp = v.querySelector('#chat-in');
+    let busy = false;
+    form.onsubmit = async e => {
+      e.preventDefault(); if (busy) return;
+      const title = inp.value.trim(); if (!title) return;
+      busy = true; form.classList.add('busy');
+      try {
+        const multi = /;|\bthen\b|\band (?:write|draft|review|check|research|compare|summarize|design|build|make)\b/i.test(title) || (BB.namedSegs && BB.namedSegs(title)) || (BB.fanoutAsk && BB.fanoutAsk(title));
+        if (multi) {
+          const plan = await BB.api('/api/tasks/plan', 'POST', { title });
+          if (plan && plan.parts && plan.parts.length > 1) {
+            if (BB.reviewPartsFirst && BB.reviewPartsFirst()) { BB.reviewParts(title, plan); return; }
+            const pj = await (BB.work ? BB.work.send('/api/tasks', { title, brief: '', orchestrate: true, parts: plan.parts }, title) : BB.api('/api/tasks', 'POST', { title, brief: '', orchestrate: true, parts: plan.parts }));
+            if (pj.error) { BB.toast(pj.error); return; }
+            inp.value = ''; BB.sync(true); BB.go('#receipts/' + pj.task.id); return;
+          }
+        }
+        chatPending = { title, at: Date.now() }; inp.value = ''; paintPhone();
+        const j = await (BB.work ? BB.work.send('/api/tasks', { title, brief: '', assignee: null, route: true }, title) : BB.api('/api/tasks', 'POST', { title, brief: '', assignee: null, route: true }));
+        if (j.error) { chatPending = null; BB.toast(j.error); paintPhone(); return; }
+        BB.sync(true);
+      } finally { busy = false; const f = v.querySelector('#chatbar'); f && f.classList.remove('busy'); }
+    };
   }
   /* swipe left to approve: an 8px threshold arms it, past 96px it approves; the buttons are always there */
   function bindSwipe(w) {
