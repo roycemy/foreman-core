@@ -32,7 +32,8 @@
 
 
 /* in-place answer + what-it-did expansion under a finished bubble (Royce, Dec 2) */
-#v-inbox .msg .bub.ans .wlink{display:inline-block;margin-top:6px;min-height:32px}
+#v-inbox .msg .bub.ans .ansacts{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:8px}
+#v-inbox .msg .bub.ans .ansacts .wlink{display:inline-flex;align-items:center;min-height:32px;margin-top:0}
 #v-inbox .didsteps{margin:6px 0 0;padding:0 0 0 2px;list-style:none;border-left:2px solid var(--line)}
 #v-inbox .didsteps li{padding:5px 0 5px 10px;font-size:13.5px;line-height:1.35}
 #v-inbox .didsteps li b{display:inline;font-size:13.5px;margin:0}
