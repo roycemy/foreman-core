@@ -88,8 +88,8 @@ const ago=ms=>new Date(Date.now()-ms).toISOString();
   assert.equal(BB.teamSummary().needs,0,'an accepted email is information, not something that needs the owner');
   assert.equal(BB.emailOutcome(e.q),'Accepted by Resend. Delivery not confirmed yet.');
   const ib=fs.readFileSync(path.join(__dirname,'public/js/inbox.js'),'utf8');
-  const compact=ib.slice(ib.indexOf('const card = i =>'),ib.indexOf('const jrow ='));
-  assert(/if \(i\.type === 'email'\)/.test(compact),'the phone list renders email items itself');
+  const compact=ib.slice(ib.indexOf('const ncard = i =>'),ib.indexOf('const fresh ='));
+  assert(/if \(i\.type === 'email'\)/.test(compact),'the phone chat needs rows render email items themselves');
   assert(compact.indexOf("i.type === 'email'")<compact.indexOf("' lost access'"),'before the reconnect fallthrough');
   assert(/providerMessageId/.test(compact),'with the provider id');
   const fl=fs.readFileSync(path.join(__dirname,'public/js/floor.js'),'utf8');assert(/i\.type === 'email'/.test(fl.slice(fl.indexOf('BB.itemTitle ='))),'titled as an email, not blank');}
@@ -102,7 +102,7 @@ const ago=ms=>new Date(Date.now()-ms).toISOString();
   assert.equal(c.status,'active');assert(Object.prototype.hasOwnProperty.call(c,'polledAt')&&c.polledAt===null,'polledAt is always sent for an active gateway key');assert.equal(c.lastCallAt,seenAt,'lastCallAt falls back to first use');
   const a={...(await f.getJ('fm:agent:'+old.id)),lastSeen:ago(5*3600e3),connection:c};set([a]);
   assert.match(BB.honestStatus(a).line,/^Idle · last call/);assert.deepEqual([BB.isOffline(a),BB.wentDark(a,Date.now()),BB.reconnectFlag.needs(a)],[false,false,false]);assert.deepEqual(BB.onYou().map(i=>i.type),[]);});
- {const ib=fs.readFileSync(path.join(__dirname,'public/js/inbox.js'),'utf8'),compact=ib.slice(ib.indexOf('const card = i =>'),ib.indexOf('const jrow ='));
+ {const ib=fs.readFileSync(path.join(__dirname,'public/js/inbox.js'),'utf8'),compact=ib.slice(ib.indexOf('const ncard = i =>'),ib.indexOf('const fresh ='));
   assert(compact.indexOf("if (i.type !== 'reconnect' || !i.a) return")>0&&compact.indexOf("if (i.type !== 'reconnect' || !i.a) return")<compact.indexOf("' lost access'"),'only a reconnect item can render "lost access" (a budget block on a valid bot cannot)');}
  console.log('PASS older records: a key used before this change reads Idle with polledAt null (never offline, dark or re-paste); only reconnect items can say "lost access"');
  console.log('PASS the sent email stays visible as an executed request with its provider id; it is not a reconnect card and does not count as needing the owner');

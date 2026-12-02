@@ -762,7 +762,7 @@ async function planTaskParts(body){const text=String(body.title||'').trim();cons
   }
   const dropped=targets.filter(fanoutExcluded);targets=targets.filter(b=>!fanoutExcluded(b));
   if(targets.length>=2){
-   const out=targets.map(b=>({title:truncTitle(b.name+' angle: '+text,120),category:null,assignee:b.id,botName:b.name,parallel:true,needsManualRun:wakeUnproven(b)||undefined,reason:'Parallel fan-out: '+b.name+' works the full request from its own angle at the same time as the other bots.'+(wakeUnproven(b)?' '+b.name+' never confirmed its wake email, so expect a manual run in its app.':'')}));
+   const out=targets.map(b=>({title:b.name+' angle',category:null,assignee:b.id,botName:b.name,parallel:true,needsManualRun:wakeUnproven(b)||undefined,reason:'Parallel fan-out: '+b.name+' works the full request from its own angle at the same time as the other bots.'+(wakeUnproven(b)?' '+b.name+' never confirmed its wake email, so expect a manual run in its app.':'')}));
    const syn=targets[0];out.push({title:'Combine all angles into one answer',category:null,assignee:syn.id,botName:syn.name,afterParallel:true,needsManualRun:wakeUnproven(syn)||undefined,reason:'Synthesis: fold every angle into one answer for the owner. Starts when every parallel part is done.'});
    return {parts:out,method:'fan-out',note:'Every bot works the full request at the same time, from its own angle; a final part combines the answers. Fan-out parts start together, not in order.'+(dropped.length?' '+dropped.map(b=>b.name).join(', ')+' sits out of fan-out by default while its pickup latency is being proven; a direct ask still goes to it.':'')};
   }
