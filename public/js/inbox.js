@@ -131,7 +131,7 @@
   /* ---------- phone home: chat with the team (Royce, Dec 1). The owner's prompt is a bubble; bot activity and the
      combined answer arrive as bubbles with the office-floor characters; parts stay inside the receipt behind a tap. ---------- */
   const chatSeen = new Set();
-  let chatPending = null; // optimistic owner bubble until the created job lands in state
+  let chatPending = null; let chatBusy = false; // optimistic owner bubble until the created job lands in state
     const ncard = i => {
       const g = i.a ? BB.glyph(i.a) : '';
       const kav = i.a ? `<span class="kav" style="--av:${BB.avColor(i.a)}">${esc(BB.initials(i.a.name))}${g}</span>` : '<span class="kav merch">?</span>';
@@ -188,11 +188,17 @@
       clusters.push(out);
     }
     const noBots = !BB.agents().length;
-    v.innerHTML = `<div class="kh"><h1>Your HQ</h1><div class="end">${BB.work ? BB.work.btnHTML('wphone') : ''}${BB.acctAv ? BB.acctAv() : ''}</div></div><div class="ks">${esc(sub)}</div>
+    /* the ask bar lives outside the re-rendered body so a sync repaint can never steal focus on iOS (Royce, Dec 1) */
+    let body = v.querySelector('.chatbody');
+    if (!body) {
+      v.innerHTML = `<div class="chatbody"></div><form class="chatbar" id="chatbar"><input class="in" id="chat-in" maxlength="120" autocomplete="off" enterkeyhint="send" placeholder="Ask the team\u2026" aria-label="Ask the team"><button class="send" type="submit" aria-label="Send">\u2191</button></form>`;
+      body = v.querySelector('.chatbody');
+      bindChatbar(v.querySelector('#chatbar'));
+    }
+    body.innerHTML = `<div class="kh"><h1>Your HQ</h1><div class="end">${BB.work ? BB.work.btnHTML('wphone') : ''}${BB.acctAv ? BB.acctAv() : ''}</div></div><div class="ks">${esc(sub)}</div>
       ${needs.length ? `<div class="kl">Needs you</div>${needs.map(ncard).join('')}` : ''}
       <div class="chatlog" id="chatlog">${clusters.length ? clusters.join('') : `<div class="ks chatnone">${noBots ? 'Connect the bot you already use, then ask it something below.' : 'No jobs yet. Ask the team for something below.'}</div>${noBots ? '<div style="padding:10px 0"><button class="b ink" type="button" data-empty-connect style="min-height:44px">Connect a bot</button></div>' : ''}</div>`}</div>
-      <div class="mobile-team-head"><h2>Your team</h2><button class="link" type="button" data-go-floor>View animated floor \u2197</button></div><div class="mobile-team">${BB.agents().filter(a=>!a.harness).map(a=>`<button type="button" class="mobile-bot" data-bot="${esc(a.id)}">${BB.av(a,'s28')}<span><b>${esc(a.name)}</b><small>${esc(BB.statusLine(a))}</small></span><span aria-hidden="true">\u2197</span></button>`).join('')||(BB.offline?'<p class="ks">Team status is unavailable. Try again when the connection returns.</p>':'')}</div>
-      <form class="chatbar" id="chatbar"><input class="in" id="chat-in" maxlength="120" autocomplete="off" enterkeyhint="send" placeholder="Ask the team\u2026" aria-label="Ask the team"><button class="send" type="submit" aria-label="Send">\u2191</button></form>`;
+      <div class="mobile-team-head"><h2>Your team</h2><button class="link" type="button" data-go-floor>View animated floor \u2197</button></div><div class="mobile-team">${BB.agents().filter(a=>!a.harness).map(a=>`<button type="button" class="mobile-bot" data-bot="${esc(a.id)}">${BB.av(a,'s28')}<span><b>${esc(a.name)}</b><small>${esc(BB.statusLine(a))}</small></span><span aria-hidden="true">\u2197</span></button>`).join('')||(BB.offline?'<p class="ks">Team status is unavailable. Try again when the connection returns.</p>':'')}</div>`;
     BB.bindItems(v, needs.concat(BB.onYou()));
     v.querySelectorAll('.swipe').forEach(bindSwipe);
     const connect=v.querySelector('[data-empty-connect]');if(connect)connect.onclick=()=>BB.openConnect();
@@ -200,12 +206,13 @@
     if (added) v.scrollTop = v.scrollHeight;
     const goF = v.querySelector('[data-go-floor]'); if (goF) goF.onclick = () => BB.go('#floor');
     v.querySelectorAll('.mobile-bot').forEach(b => b.onclick = () => BB.openInspector(b.dataset.bot));
-    const form = v.querySelector('#chatbar'), inp = v.querySelector('#chat-in');
-    let busy = false;
+  }
+  function bindChatbar(form) {
+    const inp = form.querySelector('#chat-in');
     form.onsubmit = async e => {
-      e.preventDefault(); if (busy) return;
+      e.preventDefault(); if (chatBusy) return;
       const title = inp.value.trim(); if (!title) return;
-      busy = true; form.classList.add('busy');
+      chatBusy = true; form.classList.add('busy');
       try {
         const multi = /;|\bthen\b|\band (?:write|draft|review|check|research|compare|summarize|design|build|make)\b/i.test(title) || (BB.namedSegs && BB.namedSegs(title)) || (BB.fanoutAsk && BB.fanoutAsk(title));
         if (multi) {
@@ -221,7 +228,7 @@
         const j = await (BB.work ? BB.work.send('/api/tasks', { title, brief: '', assignee: null, route: true }, title) : BB.api('/api/tasks', 'POST', { title, brief: '', assignee: null, route: true }));
         if (j.error) { chatPending = null; BB.toast(j.error); paintPhone(); return; }
         BB.sync(true);
-      } finally { busy = false; const f = v.querySelector('#chatbar'); f && f.classList.remove('busy'); }
+      } finally { chatBusy = false; form.classList.remove('busy'); }
     };
   }
   /* swipe left to approve: an 8px threshold arms it, past 96px it approves; the buttons are always there */
