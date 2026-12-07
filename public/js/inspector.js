@@ -44,7 +44,7 @@
   BB.costLine = t => t.modelCostUsd != null ? BB.modelCost(t.modelCostUsd) + ' model costs' : 'Model costs not reported';
   BB.jobDur = t => t.finishedAt ? BB.dur(Date.parse(t.finishedAt) - Date.parse(t.startedAt || t.createdAt)) : t.startedAt ? BB.dur(Date.now() - Date.parse(t.startedAt)) : '';
   /* design pack v3: honest status in the header; estimates repaint once a minute, not on every 1s tick */
-  function hst(a) { const st = BB.honestStatus(a); return `<div class="bst" data-s="${st.s}"><i class="bst-dot" aria-hidden="true"></i><div class="bst-t"><span class="bst-line">${esc(st.line)}</span>${st.why ? `<span class="bst-why">${esc(st.why)}</span>` : ''}</div></div>`; }
+  function hst(a) { const st = BB.honestStatus(a); return `<div class="bst" data-s="${st.s}" data-k="${st.k||st.s}"><i class="bst-dot" aria-hidden="true"></i><div class="bst-t"><span class="bst-line">${esc(st.line)}</span>${st.why ? `<span class="bst-why">${esc(st.why)}</span>` : ''}</div></div>`; }
   const estMemo = {};
   function est(t) { const k = t.id + ':' + t.status, m = estMemo[k], now = Date.now(); if (m && now - m.at < 60000) return m.h; const h = BB.estimateHTML(t, BB.tasks()); estMemo[k] = { at: now, h }; return h; }
   function jobHTML(t, a) {
