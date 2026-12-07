@@ -597,7 +597,7 @@ async function taskForAgent(agent,id) {
 
 // A long prompt must survive the 120-char display cap on titles: the full text rides in brief (cap 1500) so no instruction is silently lost.
 function preserveFullPrompt(body){ if(body&&!String(body.brief||'').trim()&&String(body.title||'').length>120) body.brief=String(body.title); return body; }
-async function newTask(o) { const t = { id: o.id || rid('task'), title: truncTitle(String(o.title || 'Untitled'), 120), brief: String(o.brief || '').slice(0, 1500), assignee: o.assignee || null, status: o.hold ? 'waiting' : 'queued', parentId: o.parentId || null, context: String(o.context || '').slice(0, 4000), createdBy: o.createdBy || 'owner', createdAt: now(), result: null, ...(o.category ? { category: o.category } : {}), ...(o.routingReason ? { routingReason: o.routingReason } : {}), ...(o.unrouted ? { unrouted: true } : {}), ...(o.allAsleep ? { allAsleep: true } : {}), ...(o.assignee ? { assignedAt: now() } : {}), ...(o.assignedBy ? { assignedBy: o.assignedBy } : {}), ...(o.handoffPlan && o.handoffPlan.length ? { handoffPlan: o.handoffPlan } : {}) };
+async function newTask(o) { const t = { id: o.id || rid('task'), title: truncTitle(String(o.title || 'Untitled'), 120), brief: String(o.brief || '').slice(0, 1500), assignee: o.assignee || null, status: o.hold ? 'waiting' : 'queued', parentId: o.parentId || null, context: String(o.context || '').slice(0, 4000), createdBy: o.createdBy || 'owner', createdAt: now(), result: null, ...(o.category ? { category: o.category } : {}), ...(o.routingReason ? { routingReason: o.routingReason } : {}), ...(o.unrouted ? { unrouted: true } : {}), ...(o.allAsleep ? { allAsleep: true } : {}), ...(o.assignee ? { assignedAt: now() } : {}), ...(o.assignedBy ? { assignedBy: o.assignedBy } : {}), ...(o.handoffPlan && o.handoffPlan.length ? { handoffPlan: o.handoffPlan } : {}), ...(o.routingWhy ? { routingWhy: o.routingWhy } : {}) };
   bust();
   // A caller-supplied id (the owner's clientRef) makes creation retry-safe: SET NX, and a repeat returns the task that already exists,
   // with no second job, list entry, wake or hosted run.
@@ -656,7 +656,32 @@ function botAwake(a, atMs) {
   const seen = Date.parse(a.lastSeen || '');
   return Number.isFinite(seen) && ((atMs || Date.now()) - seen) < botFreshnessWindowMs(a);
 }
-async function freshRoutingPick(cat, excludeIds) {
+/* Thin router (off unless ROUTER_ENABLED=1; with it off nothing below runs and no task gains a field).
+   Filters: category floor (scored history or declared strength), task claimAttempts < 3, not the current holder, awake.
+   Order: liveness x 1/(1+load), ties by oldest last evidence, then bot id. A bot whose wake email is unproven takes at most one job at a time.
+   No score moves and no declared-score bonus. routingWhy keeps the raw inputs, the category and, later, the outcome. */
+const routerOn = () => process.env.ROUTER_ENABLED === '1';
+const rwOut = (t, o) => { if (t && t.routingWhy) t.routingWhy = { ...t.routingWhy, outcome: o, outcomes: [...(t.routingWhy.outcomes || []), { outcome: o, at: now(), assignee: t.assignee || null }] }; return t; };
+async function routerFreshPick(cat, excludeIds, task) {
+  const nowMs = Date.now(), skip = new Set(excludeIds || []);
+  if (task && task.assignee) skip.add(task.assignee);
+  const adv = await routingOrDeclared(cat);
+  const agents = (await listAgents()).filter(a => a && a.status === 'active' && !a.harness && !a.hosted && !a.paused && !skip.has(a.id));
+  const tasks = await listTasks(), profs = (adv.bots && adv.bots.length) ? adv.bots : await capabilityProfiles();
+  const attempts = task ? (task.claimAttempts || 0) : 0;
+  const rows = agents.filter(a => { const b = profs.find(x => x.id === a.id); return !!(b && b.capabilities && b.capabilities[cat]) || effStrengths(a).includes(cat); }).map(a => {
+    const mine = tasks.filter(x => x.assignee === a.id), load = mine.filter(x => ['running', 'queued'].includes(x.status)).length;
+    const ev = mine.map(x => Date.parse(x.evidenceAt || 0) || 0).reduce((m, v) => Math.max(m, v), 0), liveness = botAwake(a, nowMs) ? 1 : 0;
+    return { a, id: a.id, liveness, load, lastEvidenceAt: ev ? new Date(ev).toISOString() : null, ev, score: liveness / (1 + load), capped: wakeUnproven(a) && load >= 1 };
+  });
+  const ok = attempts < 3 ? rows.filter(x => x.liveness > 0 && !x.capped) : [];
+  ok.sort((x, y) => y.score - x.score || x.ev - y.ev || String(x.id).localeCompare(String(y.id)));
+  const picked = ok[0] ? ok[0].a : null;
+  const routingWhy = { router: true, at: now(), category: cat, claimAttempts: attempts, picked: picked ? picked.id : null, candidates: rows.map(x => ({ id: x.id, liveness: x.liveness, load: x.load, lastEvidenceAt: x.lastEvidenceAt })), outcome: null };
+  return { advice: adv, picked, pickedTier: picked ? 0 : -1, fellBackFrom: null, fellBackWhy: null, nobodyAwake: !picked && rows.length > 0, routingWhy };
+}
+async function freshRoutingPick(cat, excludeIds, task) {
+  if (routerOn()) return routerFreshPick(cat, excludeIds, task);
   const nowMs = Date.now(), skip = new Set(excludeIds || []);
   const eligible = a => a && a.status === 'active' && !a.harness && !a.hosted && !a.paused && !skip.has(a.id);
   const adv = await routingOrDeclared(cat);
@@ -853,11 +878,11 @@ async function reassignAsleepQueuedTasks(claimantId) {
       if (from.keepQueue) return;
       const stillBusy = tasks.some(x => x.assignee === from.id && x.status === 'running');
       if (botAwake(from, Date.now()) && stillBusy) return;
-      const pick = await freshRoutingPick(t.category || '', [t.assignee]);
+      const pick = await freshRoutingPick(t.category || '', [t.assignee], t);
       if (!pick.picked) return; // nobody awake: stays queued, the owner sees the asleep card
       const at = now(), why = botAwake(from, Date.now()) ? from.name + ' checked in but never claimed it' : from.name + ' is asleep (missed two check-ins)';
       await closeJobGrant(t, 'Job moved off ' + from.name + ': ' + why + '; old grant expired');
-      const next = { ...t, assignee: pick.picked.id, assignedAt: at, reassignedAt: at, reassignments: [...(t.reassignments || []), { from: from.id, to: pick.picked.id, at, previousStatus: 'queued', previousStartedAt: null, by: 'auto-asleep', reason: why }] };
+      const next = { ...t, ...(pick.routingWhy ? { routingWhy: pick.routingWhy } : {}), assignee: pick.picked.id, assignedAt: at, reassignedAt: at, reassignments: [...(t.reassignments || []), { from: from.id, to: pick.picked.id, at, previousStatus: 'queued', previousStartedAt: null, by: 'auto-asleep', reason: why }] };
       if (await r(['EVAL', AGENT_CAS, 1, key, raw, JSON.stringify(next)]) !== 1) return;
       changed = true;
       await event(from.id, 'handoff', '"' + t.title + '" moved to ' + pick.picked.name + ': ' + why + '. Stop reporting this job under the old identity.', { kind: 'HANDOFF', taskId: t.id, toAgentId: pick.picked.id });
@@ -994,12 +1019,12 @@ async function expireStalledTasks(){await pilotSettleAll();const stale=(await li
   // A job with an open work request (email, browser, shell) may have side effects and is never retried: it fails as before.
   {const attempts=t.claimAttempts||1;
    if(!t.pilot&&attempts<CLAIM_ATTEMPT_MAX&&!await r(['SCARD','fm:taskreqs:'+t.id])){
-    const rq={...t,status:'queued',leaseBrokenAt:now()};delete rq.startedAt;delete rq.progressAt;delete rq.claimedAt;delete rq.claimToken;
+    const rq=rwOut({...t,status:'queued',leaseBrokenAt:now()},'expired');delete rq.startedAt;delete rq.progressAt;delete rq.claimedAt;delete rq.claimToken;
     await closeJobGrant(rq,'Claim stalled; action grant closed');
     if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(rq)])!==1)return;changed=true;
     await event(null,'reclaimed','Requeued "'+rq.title+'": no progress for 30 minutes. Attempt '+(attempts+1)+' of '+CLAIM_ATTEMPT_MAX+'.',{kind:'WAITING',taskId:rq.id});
     if(rq.assignee)await maybeWakeBot(rq.assignee,{sourceId:rq.id});return;}}
-  const next={...t,status:'failed',result:'Auto-stopped: no progress for 30 minutes',finishedAt:now(),autoStopped:true};
+  const next=rwOut({...t,status:'failed',result:'Auto-stopped: no progress for 30 minutes',finishedAt:now(),autoStopped:true},'expired');
   await closeJobGrant(next,'Job auto-stopped after 30 minutes without progress; action grant expired');
   if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
   if(next.assignee)await event(next.assignee,'blocked','Job auto-stopped after 30 minutes without progress: '+next.title,{kind:'BLOCKED',taskId:next.id});});}
@@ -1007,7 +1032,7 @@ async function expireStalledTasks(){await pilotSettleAll();const stale=(await li
 /* Pickup deadline for fan-out parallel parts: a parallel part still queued PARALLEL_PICKUP_MS after
    creation never got picked up, so mark it 'Not run — no pickup' and let the combining part release
    with the answers that arrived. Not bot-specific; claimed or running parts are never touched. */
-async function expireUnpickedParallelParts(){const stale=(await listTasks()).filter(t=>t.parallel&&t.parentId&&t.status==='queued'&&Date.parse(now())-Date.parse(t.createdAt||0)>PARALLEL_PICKUP_MS);for(const t0 of stale){await withJobLock(t0.id,async()=>{const key='fm:task:'+t0.id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t||t.status!=='queued'||Date.parse(now())-Date.parse(t.createdAt||0)<=PARALLEL_PICKUP_MS)return;const next={...t,status:'failed',result:'Not run — no pickup',notRun:true,finishedAt:now()};await closeJobGrant(next,'Pickup deadline passed; grant expired');if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;if(t.assignee)await event(t.assignee,'blocked','No pickup within 5 minutes: "'+t.title+'" was released so the plan can finish without it.',{kind:'BLOCKED',taskId:t.id});if(t.parentId)await refreshTaskParent(t.parentId);});}}
+async function expireUnpickedParallelParts(){const stale=(await listTasks()).filter(t=>t.parallel&&t.parentId&&t.status==='queued'&&Date.parse(now())-Date.parse(t.createdAt||0)>PARALLEL_PICKUP_MS);for(const t0 of stale){await withJobLock(t0.id,async()=>{const key='fm:task:'+t0.id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t||t.status!=='queued'||Date.parse(now())-Date.parse(t.createdAt||0)<=PARALLEL_PICKUP_MS)return;const next=rwOut({...t,status:'failed',result:'Not run — no pickup',notRun:true,finishedAt:now()},'expired');await closeJobGrant(next,'Pickup deadline passed; grant expired');if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;if(t.assignee)await event(t.assignee,'blocked','No pickup within 5 minutes: "'+t.title+'" was released so the plan can finish without it.',{kind:'BLOCKED',taskId:t.id});if(t.parentId)await refreshTaskParent(t.parentId);});}}
 const CLAIM_LEASE_MS=Math.max(60000,parseInt(process.env.ALTER_CLAIM_LEASE_MS,10)||1800000);
 const CLAIM_ATTEMPT_MAX=3;
 // A claimed job whose bot never started it (no task event since claim, no open work request, claimant gone quiet)
@@ -1025,12 +1050,12 @@ async function leaseRequeueOrphanedTasks(){const stale=(await listTasks()).filte
   if(await r(['SCARD','fm:taskreqs:'+t.id]))return;
   const attempts=t.claimAttempts||1;
   if(attempts>=CLAIM_ATTEMPT_MAX){
-   const next={...t,status:'failed',result:'Needs attention: claimed '+attempts+' times without ever starting',finishedAt:now(),needsAttention:true};
+   const next=rwOut({...t,status:'failed',result:'Needs attention: claimed '+attempts+' times without ever starting',finishedAt:now(),needsAttention:true},'expired');
    await closeJobGrant(next,'Job failed after '+attempts+' claims without progress; action grant expired');
    if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
    await event(null,'needs_attention','Needs attention: "'+next.title+'" was claimed '+attempts+' times without ever starting. Create a fresh job or run it yourself.',{kind:'FAILED',taskId:next.id});
    if(next.parentId)await refreshTaskParent(next.parentId);return;}
-  const next={...t,status:'queued',leaseBrokenAt:now()};delete next.startedAt;delete next.progressAt;delete next.claimedAt;delete next.claimToken;
+  const next=rwOut({...t,status:'queued',leaseBrokenAt:now()},'expired');delete next.startedAt;delete next.progressAt;delete next.claimedAt;delete next.claimToken;
   await closeJobGrant(next,'Claim expired without progress; action grant closed');
   if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
   await event(null,'reclaimed','Requeued "'+next.title+'": claimed '+attempts+' time(s) without ever starting. Attempt '+(attempts+1)+' of '+CLAIM_ATTEMPT_MAX+'.',{kind:'WAITING',taskId:next.id});
@@ -1551,7 +1576,7 @@ async function completeTaskUnlocked(agent, id, body) { const raw=await r(['GET',
   const failed = body.status === 'failed';
   if (!failed && !t.pilot && body.runByAlter !== true && process.env.ALTER_EVIDENCE_RULE !== 'off') { const prob = resultProblem(t, body.result); if (prob) return { status: 400, body: { error: 'evidence_required', reason: prob } }; }
   // Waiting for the owner, or an outcome Alter has not confirmed, is not done. The bot may still report failed (which voids pending requests).
-  if (!failed) { const ids = await r(['SMEMBERS', 'fm:taskreqs:' + id]); const open = ids.length ? (await r(['MGET', ...ids.map(x => 'fm:req:' + x)])).filter(Boolean).map(x => JSON.parse(x)).filter(x => ['pending', 'approved', 'reconciling', 'recovering', 'outcome_unknown'].includes(x.status)) : []; if (open.length) return { status: 409, body: { error: 'proposal_unresolved', reason: 'A proposal on this job has no final outcome yet', requests: open.map(x => ({ id: x.id, status: x.status })) } }; } t.status = failed ? 'failed' : 'done'; t.result = String(body.result || '').slice(0, 4000); t.finishedAt = now(); if(body&&body.runByAlter===true)t.runByAlter=true; /* hosted worker self-labels: rendered as Run by Alter on <bot>'s account */
+  if (!failed) { const ids = await r(['SMEMBERS', 'fm:taskreqs:' + id]); const open = ids.length ? (await r(['MGET', ...ids.map(x => 'fm:req:' + x)])).filter(Boolean).map(x => JSON.parse(x)).filter(x => ['pending', 'approved', 'reconciling', 'recovering', 'outcome_unknown'].includes(x.status)) : []; if (open.length) return { status: 409, body: { error: 'proposal_unresolved', reason: 'A proposal on this job has no final outcome yet', requests: open.map(x => ({ id: x.id, status: x.status })) } }; } t.status = failed ? 'failed' : 'done'; rwOut(t, failed ? 'failed' : 'completed'); t.result = String(body.result || '').slice(0, 4000); t.finishedAt = now(); if(body&&body.runByAlter===true)t.runByAlter=true; /* hosted worker self-labels: rendered as Run by Alter on <bot>'s account */
   {const c=reportedCost(body);if(c!=null){t.modelCostUsd=Math.round((Number(t.modelCostUsd||0)+c)*1e6)/1e6;t.modelCostSource=t.modelCostSource==='provider'?'provider+bot':'bot';}} await closeJobGrant(t,'Job finished; action grant expired'); if(await r(['EVAL',AGENT_CAS,1,'fm:task:'+id,raw,JSON.stringify(t)])!==1)return {status:409,body:{error:'Task changed. Read it again'}};
   await touchAgent(agent);
   if (t.pilot && t.pilot.role === 'target') await receipt(agent, 'pilot.handoff', {}, failed ? 'failed' : 'completed', 0, (failed ? 'Reported the caption job failed' : 'Returned the caption draft to the owner') + ' (trial handoff)', t.pilot.requestId, { taskId: t.id, onceKey: 'pilotdone:' + t.id });
@@ -2953,19 +2978,20 @@ async function routes(req, res, path, body, agentPre) {
               brief = String(brief || '') + '\n\nRouting plan: your part is ' + leadCat + '. When your part is done, hand the next part on with work.handoff: ' + chain.map(h => h.botName + ' takes ' + h.category).join(', then ') + '.';
             }
             if (unstaffed.length) routingReason += ' No scored bot for ' + unstaffed.join(', ') + ' yet; that part is not auto-planned.';
-            routed = { botId: pick.picked.id, botName: pick.picked.name, category: leadCat, reason: routingReason, chain, unstaffed, ...(pick.fellBackFrom ? { fallbackFrom: pick.fellBackFrom } : {}) };
+            routed = { botId: pick.picked.id, botName: pick.picked.name, category: leadCat, reason: routingReason, chain, unstaffed, ...(pick.fellBackFrom ? { fallbackFrom: pick.fellBackFrom } : {}), ...(pick.routingWhy ? { routingWhy: pick.routingWhy } : {}) };
           } else if (advice.suggested || pick.fellBackFrom) {
             unrouted = true; allAsleep = true;
             routingReason = 'Every bot that could take ' + leadCat + ' is asleep right now' + (advice.suggested ? ' (' + advice.suggested.name + ' would be first)' : '') + '. Left queued - the first bot to check in claims it.';
           }
         }
-        if (!assignee && !allAsleep) {
+        if (routerOn() && leadCat && !assignee && !allAsleep) { unrouted = true; routingReason = 'No awake bot clears the ' + leadCat + ' floor. Left queued - the first bot to check in claims it.'; }
+        if (!assignee && !allAsleep && !(routerOn() && leadCat)) {
           const fallback=await generalRoutingPick();
           if(fallback.picked){assignee=fallback.picked.id;category=leadCat||null;unrouted=false;routingReason=fallback.reason;routed={botId:assignee,botName:fallback.picked.name,category:category||'general',reason:routingReason,chain:[],unstaffed:[]};}
           else{unrouted=true;allAsleep=fallback.eligible>0;routingReason=fallback.reason;}
         }
       }
-      return res.json({ task: await newTask({ ...(clientRef ? { id: clientRef } : {}), title: body.title, brief, assignee, category, routingReason, unrouted, allAsleep, handoffPlan, assignedBy: routed && routed.named ? 'owner' : undefined }), routed, unrouted, ...(allAsleep ? { allAsleep: true } : {}) }); }
+      return res.json({ task: await newTask({ ...(clientRef ? { id: clientRef } : {}), title: body.title, brief, assignee, category, routingReason, unrouted, allAsleep, handoffPlan, assignedBy: routed && routed.named ? 'owner' : undefined, routingWhy: routed && routed.routingWhy }), routed, unrouted, ...(allAsleep ? { allAsleep: true } : {}) }); }
     if(path==='/money'&&req.method==='GET')return res.json(await spendSummary());
     {const sm=path.match(/^\/money\/(spend_[a-f0-9]+)\/(approve|deny)$/);if(sm&&req.method==='POST'){if(foreign())return res.status(403).json({error:'origin'});return send(await reviewSpend(sm[1],sm[2],body.detailsHash));}}
     {const cm=path.match(/^\/agents\/(\w+)\/(connection|reconnect)$/);if(cm){if(cm[2]==='connection'&&req.method==='GET'){const a=await getJ('fm:agent:'+cm[1]);return a?res.json({agentId:a.id,connection:await connectionState(a)}):res.status(404).json({error:'not_found'});}if(cm[2]==='reconnect'&&req.method==='POST'){if(!originOk(req.headers.origin))return res.status(403).json({error:'origin'});return send(await reconnectAgent(cm[1],body));}return res.status(405).json({error:'method_not_allowed'});}}
