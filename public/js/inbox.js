@@ -131,8 +131,6 @@
   /* ---------- phone home: chat with the team (Royce, Dec 1). The owner's prompt is a bubble; bot activity and the
      combined answer arrive as bubbles with the office-floor characters; parts stay inside the receipt behind a tap. ---------- */
   const chatSeen = new Set();
-  /* In-place expansion for finished answers in the feed (Royce, Dec 2): the answer and what-it-did open under the bubble, no navigation away. */
-  const ansExp = new Set(), didExp = new Set();
   let chatPending = null; let chatBusy = false; // optimistic owner bubble until the created job lands in state
     const ncard = i => {
       const g = i.a ? BB.glyph(i.a) : '';
@@ -159,9 +157,9 @@
     const needs = BB.needsYou(), sum = BB.teamSummary();
     const sub = BB.offline ? 'Connection unavailable. Showing the last update.' : !sum.calm ? sum.parts.join(' \u00b7 ') : sum.running ? sum.running + ' running' : 'Nothing on you';
     const orchPart = t => { const p = t.parentId && BB.task(t.parentId); return !!(p && p.orchestration); };
-    const jobs = BB.jobs().filter(t => !orchPart(t)).slice().sort((x, y) => String(x.createdAt).localeCompare(String(y.createdAt))).slice(-15);
+    const jobs = BB.jobs().filter(t => !orchPart(t) && !(BB.answerFront && BB.answerFront.isFollowup && BB.answerFront.isFollowup(t.id))).slice().sort((x, y) => String(x.createdAt).localeCompare(String(y.createdAt))).slice(-15);
     if (chatPending && (jobs.some(t => t.title === chatPending.title) || Date.now() - chatPending.at > 20000)) chatPending = null;
-    let added = 0;
+    let added = 0; const liveJobs = new Set();
     const fresh = bid => { if (chatSeen.has(bid)) return ''; chatSeen.add(bid); if (chatSeen.size > 600) chatSeen.clear(); added++; return ' in'; };
     const fig = (a, working) => a ? `<span class="chfig${working ? ' working' : ''}" style="--av:${BB.avColor(a)}" aria-hidden="true">${BB.figureSVG ? BB.figureSVG(a, { pose: 'stand' }) : BB.av(a, 's28')}</span>` : '';
     const dots = '<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>';
@@ -175,18 +173,21 @@
       let out = `<div class="msg own${fresh('o-' + t.id)}"><div class="bub">${esc(t.title)}</div><div class="mt">${esc(ago)}${/min|h$/.test(ago) ? ' ago' : ''}</div></div>`;
       const active = kids.filter(k => ['queued', 'running', 'waiting'].includes(k.status));
       const failed = kids.filter(k => ['failed', 'stopped'].includes(k.status));
-      for (const k of active) {
+      if (active.length && t.orchestration && BB.floorLive) {
+        /* v4: one live row per team job that updates in place ("Muse: Drafting tiers…"), never one bubble per part */
+        const L = BB.floorLive.phoneRow(t);
+        if (L) { liveJobs.add(t.id); out += `<div class="msg bot live-row${fresh('l-' + t.id)}" data-job="${esc(t.id)}" aria-live="polite"><div class="bub act"><b>${esc(L.bot)}:</b> <span class="live-line">${esc(L.text)}…</span></div></div>`; }
+      } else for (const k of active) {
         const a = k.assignee && BB.agent(k.assignee);
         out += `<div class="msg bot${fresh('w-' + k.id + '-' + k.status)}">${fig(a, k.status === 'running')}<div class="bub act"><b>${esc(a ? a.name : 'A bot')}</b> ${k.status === 'running' ? 'is working' + dots : 'is up next'}</div></div>`;
       }
       if (t.status === 'done') {
-        const comb = t.orchestration ? [...kids].reverse().find(k => k.status === 'done' && k.result) : (t.result ? t : null);
-        const full = comb && comb.result ? String(comb.result) : '';
-        const long = full.length > 280, open = ansExp.has(t.id), didOpen = didExp.has(t.id);
-        const body = full ? esc(open ? full : full.slice(0, 280)) + (!open && long ? '\u2026' : '') : 'Done. The receipt has the details.';
-        const av = t.orchestration ? `<span class="chfig duoav" aria-hidden="true">${BB.duo(who, 's28')}</span>` : fig(who[0], false);
-        const did = t.orchestration && kids.length > 1 ? `<button class="wlink" type="button" data-did="${t.id}" aria-expanded="${didOpen}">${didOpen ? 'Hide what it did \u2191' : 'What it did \u2193'}</button>${didOpen ? `<ol class="didsteps">${kids.map(k => { const ka = k.assignee && BB.agent(k.assignee); return `<li><b>${esc(ka ? ka.name : 'A bot')}</b> ${esc(k.title)} <small>${esc(k.status === 'done' ? 'finished' : k.status)}</small></li>`; }).join('')}</ol>` : ''}` : '';
-        out += `<div class="msg bot${fresh('a-' + t.id)}">${av}<div class="bub ans"><b>${t.orchestration ? 'The combined answer' : esc((who[0] || {}).name || 'Done')}</b><span style="white-space:pre-wrap">${body}</span><div class="ansacts">${long ? `<button class="wlink" type="button" data-ans="${t.id}" aria-expanded="${open}">${open ? 'Show less \u2191' : 'Show all \u2193'}</button>` : ''}${did}<a class="wlink" href="#receipts/${t.id}">Open the receipt</a></div></div></div>`;
+        /* the team's bubble IS the receipt (Dec 3): the full answer from the start, then What they did, Sources and one Share tap.
+           No cut-off, no Show receipt, no trip to the Receipts page. Avatars sit on their own line above the bubble, never over text. */
+        const f = BB.answerReceipt && BB.answerReceipt.item(t.id);
+        const avs = who.length > 1 ? BB.duo(who, 's22') : who.length ? BB.av(who[0], 's22') : '';
+        out += f ? `<div class="msg bot ar-msg${fresh('a-' + t.id)}"><div class="ar-who">${avs}<span>${esc(who.map(a => a.name).join(' + ') || 'Your team')}</span></div><div class="bub ar-bub">${BB.answerFront && f.kind === 'parts' ? BB.answerFront.phoneHTML(f) : BB.answerReceipt.html(f)}</div></div>`
+          : `<div class="msg bot${fresh('a-' + t.id)}">${fig(who[0], false)}<div class="bub ans"><b>${esc((who[0] || {}).name || 'Done')}</b><span>Done.</span></div></div>`;
       } else if (failed.length && !active.length) {
         out += `<div class="msg bot${fresh('f-' + t.id)}" data-receipt="${t.id}" role="button" tabindex="0">${fig(who[0], false)}<div class="bub act"><b>${t.orchestration ? 'The team' : esc((who[0] || {}).name || 'A bot')}</b> didn't finish this. <small>Tap for details</small></div></div>`;
       }
@@ -203,17 +204,36 @@
     body.innerHTML = `<div class="kh"><h1>Your HQ</h1><div class="end">${BB.work ? BB.work.btnHTML('wphone') : ''}${BB.acctAv ? BB.acctAv() : ''}</div></div><div class="ks">${esc(sub)}</div>
       ${needs.length ? `<div class="kl">Needs you</div>${needs.map(ncard).join('')}` : ''}
       <div class="chatlog" id="chatlog">${clusters.length ? clusters.join('') : `<div class="ks chatnone">${noBots ? 'Connect the bot you already use, then ask it something below.' : 'No jobs yet. Ask the team for something below.'}</div>${noBots ? '<div style="padding:10px 0"><button class="b ink" type="button" data-empty-connect style="min-height:44px">Connect a bot</button></div>' : ''}</div>`}</div>
-      <div class="mobile-team-head"><h2>Your team</h2><button class="link" type="button" data-go-floor>View animated floor \u2197</button></div><div class="mobile-team">${BB.agents().filter(a=>!a.harness).map(a=>`<button type="button" class="mobile-bot" data-bot="${esc(a.id)}">${BB.av(a,'s28')}<span><b>${esc(a.name)}</b><small>${esc(BB.statusLine(a))}</small></span><span aria-hidden="true">\u2197</span></button>`).join('')||(BB.offline?'<p class="ks">Team status is unavailable. Try again when the connection returns.</p>':'')}</div>`;
+      <div class="mobile-team-head"><h2>Your team</h2><button class="link" type="button" data-go-floor>View animated floor \u2197</button></div><div class="mobile-team">${BB.agents().filter(a=>!a.harness).map(a=>`<button type="button" class="mobile-bot" data-bot="${esc(a.id)}">${BB.av(a,'s28')}<span><b>${esc(a.name)}</b><small data-team-bot="${esc(a.id)}">${esc((BB.floorLive && BB.floorLive.botLine(a)) || BB.statusLine(a))}</small></span><span aria-hidden="true">\u2197</span></button>`).join('')||(BB.offline?'<p class="ks">Team status is unavailable. Try again when the connection returns.</p>':'')}</div>`;
     BB.bindItems(v, needs.concat(BB.onYou()));
     v.querySelectorAll('.swipe').forEach(bindSwipe);
     const connect=v.querySelector('[data-empty-connect]');if(connect)connect.onclick=()=>BB.openConnect();
     v.querySelectorAll('[data-receipt]').forEach(r => { const open = () => BB.go('#receipts/' + r.dataset.receipt); r.onclick = open; r.onkeydown = e => { if (e.key === 'Enter') open(); }; });
-    body.querySelectorAll('[data-ans]').forEach(b => b.onclick = () => { const id = b.dataset.ans; ansExp.has(id) ? ansExp.delete(id) : ansExp.add(id); paintPhone(); });
-    body.querySelectorAll('[data-did]').forEach(b => b.onclick = () => { const id = b.dataset.did; didExp.has(id) ? didExp.delete(id) : didExp.add(id); paintPhone(); });
-    if (added) v.scrollTop = v.scrollHeight;
+    /* a new answer scrolls into view from its top (the peek), not to its end; anything else keeps the newest message in view */
+    if (added) { const sc = body, ins = body.querySelectorAll('.msg.in'), last = ins[ins.length - 1]; if (last && last.classList.contains('ar-msg')) sc.scrollTop = Math.max(0, last.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - 64); else sc.scrollTop = sc.scrollHeight; }
+    markMoreBelow(); requestAnimationFrame(markMoreBelow);
     const goF = v.querySelector('[data-go-floor]'); if (goF) goF.onclick = () => BB.go('#floor');
     v.querySelectorAll('.mobile-bot').forEach(b => b.onclick = () => BB.openInspector(b.dataset.bot));
   }
+  /* round 2: fade the bottom of the phone chat only while there is more content below the visible edge */
+  function markMoreBelow() {
+    const sc = document.querySelector('#v-inbox .chatbody'); if (!sc) return;
+    sc.classList.toggle('more-below', sc.scrollHeight - sc.clientHeight - sc.scrollTop > 4);
+  }
+  document.addEventListener('scroll', e => { if (e.target && e.target.classList && e.target.classList.contains('chatbody')) markMoreBelow(); }, true);
+  addEventListener('resize', markMoreBelow);
+  /* the live row updates in place (no re-render of the chat, so scroll and focus never jump) */
+  setInterval(() => {
+    const v = $('#v-inbox'); if (!v || !v.classList.contains('on') || !BB.floorLive || document.hidden) return;
+    if (BB.floorLive.botLine) v.querySelectorAll('.mobile-team small[data-team-bot]').forEach(sm => { const a = BB.agent(sm.dataset.teamBot); const L = a && BB.floorLive.botLine(a); if (L && sm.textContent !== L) sm.textContent = L; });
+    v.querySelectorAll('.live-row').forEach(row => {
+      const id = row.dataset.job; const t = id && BB.task(id); if (!t) return;
+      const L = BB.floorLive.phoneRow(t); if (!L) return;
+      const b = row.querySelector('b'), l = row.querySelector('.live-line');
+      if (b && b.textContent !== L.bot + ':') b.textContent = L.bot + ':';
+      if (l && l.textContent !== L.text + '…') l.textContent = L.text + '…';
+    });
+  }, 1000);
   function bindChatbar(form) {
     const inp = form.querySelector('#chat-in');
     form.onsubmit = async e => {
@@ -228,7 +248,7 @@
             if (BB.reviewPartsFirst && BB.reviewPartsFirst()) { BB.reviewParts(title, plan); return; }
             const pj = await (BB.work ? BB.work.send('/api/tasks', { title, brief: '', orchestrate: true, parts: plan.parts }, title) : BB.api('/api/tasks', 'POST', { title, brief: '', orchestrate: true, parts: plan.parts }));
             if (pj.error) { BB.toast(pj.error); return; }
-            inp.value = ''; BB.sync(true); BB.go('#receipts/' + pj.task.id); return;
+            inp.value = ''; BB.sync(true); paintPhone(); return; // the team's progress and answer arrive in this chat
           }
         }
         chatPending = { title, at: Date.now() }; inp.value = ''; paintPhone();
