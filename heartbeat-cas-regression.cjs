@@ -47,7 +47,7 @@ const doubles=await Promise.all(Array.from({length:8},()=>f.chatTask(a,{source_i
 assert((await f.chatTask(a,{source_id:'owner-message-1',title:'duplicate'})).body.duplicate);assert.equal((await f.chatTask(a,{title:'missing'})).status,400);
 assert.equal((await f.reportEvent(b,{kind:'TOOL_USED',task_id:id,text:'Wrong task'})).status,404);
 let ho=await f.execute(a,'work.handoff',{task_id:id,to:'b',brief:'Output-only zero-cost task'});let child=ho.data.child_task_id;assert.equal((await f.taskForAgent(a,child)).assignee,'b');assert.equal(await f.taskForAgent(b,id),null);
-let done=await f.completeTask(b,child,{result:'Actual result'});assert.equal(done.body.task.status,'done');assert.equal((await f.taskForAgent(a,child)).result,'Actual result');assert.equal((await f.completeTask(b,child,{result:'overwrite'})).status,409);
+let done=await f.completeTask(b,child,{result:'Actual result'});assert.equal(done.body.task.status,'done');assert.equal((await f.taskForAgent(a,child)).result,'Actual result');{const rp=await f.completeTask(b,child,{result:'overwrite'});assert.equal(rp.status,200);assert.equal(rp.body.already_completed,true);assert.equal((await f.taskForAgent(a,child)).result,'Actual result','replay never overwrites');}
 assert.equal((await f.chatTask({...a,status:'revoked'},{source_id:'x',title:'blocked'})).status,403);await f.r(['SET','fm:kill','1']);assert.equal((await f.chatTask(a,{source_id:'x',title:'blocked'})).status,403);
 console.log('PASS chat ingress, concurrent idempotency, presence, association, handoff/result, terminal protection, revoke/kill. No hosted calls.');
 })();
