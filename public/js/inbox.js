@@ -221,7 +221,7 @@
       const title = inp.value.trim(); if (!title) return;
       chatBusy = true; form.classList.add('busy');
       try {
-        const multi = /;|\bthen\b|\band (?:write|draft|review|check|research|compare|summarize|design|build|make)\b/i.test(title) || (BB.namedSegs && BB.namedSegs(title)) || (BB.fanoutAsk && BB.fanoutAsk(title));
+        const multi = /;|\bthen\b|\bone (?:bot|agent) \w+[^.]*,\s*(?:and )?one\b|\band (?:write|draft|review|check|research|compare|summarize|design|build|make)\b/i.test(title) || (BB.namedSegs && BB.namedSegs(title)) || (BB.fanoutAsk && BB.fanoutAsk(title));
         if (multi) {
           const plan = await BB.api('/api/tasks/plan', 'POST', { title });
           if (plan && plan.parts && plan.parts.length > 1) {
