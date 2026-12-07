@@ -14,7 +14,7 @@
 .top .wbtn{margin-right:2px}
 .wphone{height:36px}
 
-.wpanel{position:fixed;z-index:62;width:min(400px,calc(100vw - 24px));max-height:min(620px,calc(100dvh - 90px));display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-inner);box-shadow:var(--sh3);overflow:hidden}
+.wpanel{position:fixed;z-index:62;width:min(400px,calc(100vw - 24px));max-height:calc(100dvh - 48px - 124px);display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-inner);box-shadow:var(--sh3);overflow:hidden}
 .wpanel[hidden]{display:none}
 .wpanel.wsheet{left:8px;right:8px;top:auto!important;bottom:calc(8px + env(safe-area-inset-bottom,0px));width:auto;max-height:calc(100dvh - 72px);border-radius:var(--r-sheet)}
 .whead{display:flex;align-items:center;gap:8px;padding:10px 10px 8px 12px;border-bottom:1px solid var(--line);flex:none}
