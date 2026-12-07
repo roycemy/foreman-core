@@ -683,7 +683,18 @@ async function generalRoutingPick(){
 }
 /* Small deterministic planner: split explicit steps, never claim model reasoning. Owner reviews
    each part and assignment before any task is queued. Dependencies run in order. */
-function taskParts(text){return String(text||'').trim().split(/\s*(?:;|\n|\bthen\b|\band (?=(?:write|draft|review|check|research|compare|summarize|summarise|design|build|make)\b))\s*/i).map(x=>x.replace(/^(?:and|then)\s+/i,'').trim()).filter(Boolean);}
+/* 'and <verb>' starts a new step only when the verb is lowercase: "Zapier and Make" names two products, "and write" starts a step. Trailing commas never end up in a part. */
+function taskParts(text){return String(text||'').trim().split(/\s*(?:;|\n|\b[Tt]hen\b|\band (?=(?:write|draft|review|check|research|compare|summarize|summarise|design|build|make)\b))\s*/).map(x=>x.replace(/^(?:and|then)\s+/i,'').replace(/[,\s]+$/,'').trim()).filter(Boolean);}
+/* "Split three ways: one bot finds X, one proposes Y, one flags Z. Combine into one answer." The owner listed one clause per bot: that is explicit steps.
+   Returns {clauses, combine} for 2 to 3 'one ...' clauses, else null. A trailing combine/merge sentence becomes a final combining part. */
+function splitOneBot(text){
+  let t=String(text||'').replace(/\s+/g,' ').trim();if(!/\bone (?:bot|agent)\b/i.test(t))return null;
+  const ci=t.indexOf(':');if(ci>0&&ci<80&&/\b(?:split|divide|do|run)\b/i.test(t.slice(0,ci)))t=t.slice(ci+1).trim();
+  let combine=false;const cm=t.match(/[.;]?\s*(?:then\s+)?(?:combine|merge|fold)\b[^.]*\.?$/i);if(cm&&cm.index>0){combine=true;t=t.slice(0,cm.index).trim();}
+  const cl=t.split(/\s*[,;]\s*(?:and\s+)?(?=one\b)/i).map(x=>x.replace(/[.,;\s]+$/,'').trim()).filter(Boolean);
+  if(cl.length<2||cl.length>3||!cl.every(x=>/^one\b/i.test(x)&&x.length>15))return null;
+  return {clauses:cl.map(x=>x.charAt(0).toUpperCase()+x.slice(1)),combine};
+}
 /* Word-boundary truncation for titles: never cut a word in half; an ellipsis marks the cut. */
 const truncTitle=(s,n)=>{s=String(s||'').replace(/\s+/g,' ').trim();n=n||120;if(s.length<=n)return s;const cut=s.slice(0,Math.max(1,n-1));const sp=cut.lastIndexOf(' ');return (sp>40?cut.slice(0,sp):cut).replace(/[\s,;:.\u2013\u2014-]+$/,'')+'\u2026';};
 /* Rule-based ask decomposition (no model): split a multi-ask request at a comma or 'and' that introduces a new task verb.
@@ -767,7 +778,12 @@ async function planTaskParts(body){const text=String(body.title||'').trim();cons
    return {parts:out,method:'fan-out',note:'Every bot works the full request at the same time, from its own angle; a final part combines the answers. Fan-out parts start together, not in order.'+(dropped.length?' '+dropped.map(b=>b.name).join(', ')+' sits out of fan-out by default while its pickup latency is being proven; a direct ask still goes to it.':'')};
   }
  }
- const parts=namedSeg||taskParts(text);if(parts.length>4||(!namedSeg&&parts.some(p=>p.length>120)))return {parts:[],method:'explicit-steps',note:'Use 2 to 4 short explicit steps. Nothing has been queued.'};if(parts.length<2)return {parts:[],method:'explicit-steps',note:'One task is enough. No clear separate steps were found.'};const out=[];for(const title of parts){const named=matchNamedBots(title,agents);if(named.length){out.push({title:title.slice(0,120),category:null,assignee:named[0].id,botName:named[0].name,needsManualRun:wakeUnproven(named[0])||undefined,reason:'You named '+named[0].name+'.'+(wakeUnproven(named[0])?' It never confirmed its wake email, so expect a manual run in its app.':'')});continue;}const cat=categorizeAll(title)[0]?.category||null,pick=cat?await freshRoutingPick(cat):null,fallback=pick?.picked?null:await generalRoutingPick(),bot=pick?.picked||fallback?.picked;out.push({title:title.slice(0,120),category:cat,assignee:bot?.id||null,botName:bot?.name||null,needsManualRun:wakeUnproven(bot)||undefined,reason:(pick?.picked?(pick.advice?.suggested?.reason||'Awake bot for '+cat):fallback.reason)+(wakeUnproven(bot)?' '+bot.name+' never confirmed its wake email, so expect a manual run in its app.':'')});}return {parts:out,method:'explicit-steps',note:'Rule-based split of your explicit steps, not AI reasoning. Parts run in order; the same bot can do several. Review each assignment.'};}
+ const oneBot=!namedSeg?splitOneBot(text):null;const parts=namedSeg||(oneBot?oneBot.clauses:taskParts(text));if(parts.length>4||(!namedSeg&&!oneBot&&parts.some(p=>p.length>120)))return {parts:[],method:'explicit-steps',note:'Use 2 to 4 short explicit steps. Nothing has been queued.'};if(parts.length<2)return {parts:[],method:'explicit-steps',note:'One task is enough. No clear separate steps were found.'};const out=[];for(const title of parts){const named=matchNamedBots(title,agents);if(named.length){out.push({title:title.slice(0,120),category:null,assignee:named[0].id,botName:named[0].name,needsManualRun:wakeUnproven(named[0])||undefined,reason:'You named '+named[0].name+'.'+(wakeUnproven(named[0])?' It never confirmed its wake email, so expect a manual run in its app.':'')});continue;}const cat=categorizeAll(title)[0]?.category||null,pick=cat?await freshRoutingPick(cat):null,fallback=pick?.picked?null:await generalRoutingPick(),bot=pick?.picked||fallback?.picked;out.push({title:title.slice(0,120),category:cat,assignee:bot?.id||null,botName:bot?.name||null,needsManualRun:wakeUnproven(bot)||undefined,reason:(pick?.picked?(pick.advice?.suggested?.reason||'Awake bot for '+cat):fallback.reason)+(wakeUnproven(bot)?' '+bot.name+' never confirmed its wake email, so expect a manual run in its app.':'')});}
+ if(oneBot){/* one clause per bot: give each clause a different awake bot when there are enough, never the same bot three times by default */
+  const pool=(await listAgents()).filter(a=>a.status==='active'&&!a.harness&&!a.hosted&&!a.paused&&!a.degraded&&botAwake(a)),used=new Set();
+  for(const o of out){if(o.assignee&&!used.has(o.assignee)){used.add(o.assignee);continue;}const alt=pool.find(a=>!used.has(a.id));if(alt){o.assignee=alt.id;o.botName=alt.name;o.reason='You listed one clause per bot, so this one goes to '+alt.name+', a different awake bot.';used.add(alt.id);}}
+  if(oneBot.combine){const last=out[out.length-1],syn=pool.find(a=>a.id===last.assignee)||pool[0]||null;out.push({title:'Combine every part into one answer',category:null,assignee:syn?syn.id:last.assignee,botName:syn?syn.name:last.botName,combineAfterAll:true,reason:'Synthesis: fold every part into one answer. Starts when every earlier part is done.'});}}
+ return {parts:out,method:'explicit-steps',note:'Rule-based split of your explicit steps, not AI reasoning. Parts run in order; the same bot can do several. Review each assignment.'};}
 async function createTaskParts(body,clientRef){const parts=body.parts;if(!Array.isArray(parts)||parts.length<2||parts.length>4||parts.some(p=>!p||!String(p.title||'').trim()||String(p.title).length>120))return {status:400,body:{error:'Review 2 to 4 titled parts'}};if(await r(['GET','fm:kill']))return {status:403,body:{error:'Workspace is paused'}};for(const p of parts)if(p.assignee){const a=await getJ('fm:agent:'+p.assignee);if(!a||a.status!=='active'||a.paused||a.hosted||a.harness)return {status:400,body:{error:'Choose active external bots only'}};}
  if(parts.some(p=>p.parallel&&!p.assignee))return {status:400,body:{error:'Parallel parts each need a chosen bot'}};if(parts.some(p=>p.afterParallel)&&!parts.some(p=>p.parallel))return {status:400,body:{error:'A combining part needs parallel parts to combine'}};
  const parent=await newTask({...(clientRef?{id:clientRef}:{}),title:body.title,brief:body.brief,hold:true});if(parent.duplicate)return {status:200,body:{task:parent,duplicate:true}};parent.orchestration=true;parent.status='waiting';parent.startedAt=now();parent.partIds=[];await setJ('fm:task:'+parent.id,parent);
@@ -997,19 +1013,25 @@ async function expireStalledTasks(){await pilotSettleAll();const stale=(await li
     const rq={...t,status:'queued',leaseBrokenAt:now()};delete rq.startedAt;delete rq.progressAt;delete rq.claimedAt;delete rq.claimToken;
     await closeJobGrant(rq,'Claim stalled; action grant closed');
     if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(rq)])!==1)return;changed=true;
+    await markDegraded(t.assignee,'stalled',t.id);
     await event(null,'reclaimed','Requeued "'+rq.title+'": no progress for 30 minutes. Attempt '+(attempts+1)+' of '+CLAIM_ATTEMPT_MAX+'.',{kind:'WAITING',taskId:rq.id});
     if(rq.assignee)await maybeWakeBot(rq.assignee,{sourceId:rq.id});return;}}
   const next={...t,status:'failed',result:'Auto-stopped: no progress for 30 minutes',finishedAt:now(),autoStopped:true};
   await closeJobGrant(next,'Job auto-stopped after 30 minutes without progress; action grant expired');
   if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
+  if(next.assignee){await markDegraded(next.assignee,'stalled',next.id);}
   if(next.assignee)await event(next.assignee,'blocked','Job auto-stopped after 30 minutes without progress: '+next.title,{kind:'BLOCKED',taskId:next.id});});}
  if(changed)bust();}
 /* Pickup deadline for fan-out parallel parts: a parallel part still queued PARALLEL_PICKUP_MS after
    creation never got picked up, so mark it 'Not run — no pickup' and let the combining part release
    with the answers that arrived. Not bot-specific; claimed or running parts are never touched. */
 async function expireUnpickedParallelParts(){const stale=(await listTasks()).filter(t=>t.parallel&&t.parentId&&t.status==='queued'&&Date.parse(now())-Date.parse(t.createdAt||0)>PARALLEL_PICKUP_MS);for(const t0 of stale){await withJobLock(t0.id,async()=>{const key='fm:task:'+t0.id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t||t.status!=='queued'||Date.parse(now())-Date.parse(t.createdAt||0)<=PARALLEL_PICKUP_MS)return;const next={...t,status:'failed',result:'Not run — no pickup',notRun:true,finishedAt:now()};await closeJobGrant(next,'Pickup deadline passed; grant expired');if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;if(t.assignee)await event(t.assignee,'blocked','No pickup within 5 minutes: "'+t.title+'" was released so the plan can finish without it.',{kind:'BLOCKED',taskId:t.id});if(t.parentId)await refreshTaskParent(t.parentId);});}}
-const CLAIM_LEASE_MS=Math.max(60000,parseInt(process.env.ALTER_CLAIM_LEASE_MS,10)||1800000);
+const CLAIM_LEASE_MS=Math.max(60000,parseInt(process.env.ALTER_CLAIM_LEASE_MS,10)||600000);
 const CLAIM_ATTEMPT_MAX=3;
+/* A bot whose claim expired with no progress is marked degraded: it took work and did not do it. Unnamed jobs stop going to it until it finishes a job or the mark ages out.
+   The mark is a fact about what happened (when, which job), not a diagnosis: the cause (out of usage, rate limit, auth) is only shown when the bot says so. */
+const DEGRADED_TTL_MS=30*60*1000;
+async function markDegraded(agentId,reason,taskId){if(!agentId)return;await updateAgent(agentId,a=>{const n=((a.degraded&&a.degraded.count)||0)+1;a.degraded={at:now(),reason:reason||'claim_expired',taskId:taskId||null,count:n};});}
 // A claimed job whose bot never started it (no task event since claim, no open work request, claimant gone quiet)
 // is invisible to the 30-minute stall rule, which needs progress to stop. Break the claim: the job requeues a few
 // times, then fails as needing attention. Jobs with open requests (email, browser, shell) never auto-requeue:
@@ -1028,12 +1050,14 @@ async function leaseRequeueOrphanedTasks(){const stale=(await listTasks()).filte
    const next={...t,status:'failed',result:'Needs attention: claimed '+attempts+' times without ever starting',finishedAt:now(),needsAttention:true};
    await closeJobGrant(next,'Job failed after '+attempts+' claims without progress; action grant expired');
    if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
+   await markDegraded(t.assignee,'claim_expired',t.id);
    await event(null,'needs_attention','Needs attention: "'+next.title+'" was claimed '+attempts+' times without ever starting. Create a fresh job or run it yourself.',{kind:'FAILED',taskId:next.id});
    if(next.parentId)await refreshTaskParent(next.parentId);return;}
   const next={...t,status:'queued',leaseBrokenAt:now()};delete next.startedAt;delete next.progressAt;delete next.claimedAt;delete next.claimToken;
   await closeJobGrant(next,'Claim expired without progress; action grant closed');
   if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
-  await event(null,'reclaimed','Requeued "'+next.title+'": claimed '+attempts+' time(s) without ever starting. Attempt '+(attempts+1)+' of '+CLAIM_ATTEMPT_MAX+'.',{kind:'WAITING',taskId:next.id});
+  await markDegraded(t.assignee,'claim_expired',t.id);
+  await event(null,'reclaimed','Requeued "'+next.title+'": claimed '+attempts+' time(s) with no update for '+Math.round(CLAIM_LEASE_MS/60000)+' min. Attempt '+(attempts+1)+' of '+CLAIM_ATTEMPT_MAX+'. The bot is marked as not responding until it finishes a job.',{kind:'WAITING',taskId:next.id});
   if(next.assignee)await maybeWakeBot(next.assignee,{sourceId:next.id});});}
  if(changed)bust();}
 const POLL_LATE_MS=Math.max(60000,parseInt(process.env.ALTER_POLL_LATE_MS,10)||300000);
@@ -1521,19 +1545,22 @@ async function claimTask(agent, taskId) { if(agent.status!=='active'||agent.paus
 /* A finished job must carry a real result: not empty, long enough to be one, and sharing at least one word with what was asked. A failed job is exempt. */
 const MIN_RESULT_CHARS=20,BRIEF_STOP=new Set(['that','this','with','from','have','will','your','them','then','into','about','please','make','give','send','what','when','which','would','could','should','there','their','also','just','some','done','job','task']);
 function briefTerms(t){const m=String((t.title||'')+' '+(t.brief||'')).toLowerCase().match(/[a-z0-9]{4,}/g)||[];return [...new Set(m.filter(w=>!BRIEF_STOP.has(w)))].slice(0,60);}
+/* A result is capped at RESULT_MAX characters. A longer one is cut at a word boundary and says so inside the text itself, so every view (answer card, receipt, public receipt, the next part's context) shows it. It is never cut silently. */
+const RESULT_MAX=4000;
+function capResult(raw){const x=String(raw||'');if(x.length<=RESULT_MAX)return {text:x,truncated:false,chars:x.length};const note='\n\n[Result cut off: the bot sent '+x.length.toLocaleString('en-US')+' characters and Alter keeps '+RESULT_MAX.toLocaleString('en-US')+'. The end is missing.]';let head=x.slice(0,RESULT_MAX-note.length);const sp=head.lastIndexOf(' ');if(sp>head.length-200)head=head.slice(0,sp);return {text:head.replace(/\s+$/,'')+note,truncated:true,chars:x.length};}
 function resultProblem(t,result){const x=String(result==null?'':result).trim();if(!x)return 'The result is empty. Submit what you found or produced.';if(/https?:\/\/[^\s]{3,}/i.test(x))return null; /* a link passes on its own: the length floor and the brief-term check are for text-only results */if(x.length<MIN_RESULT_CHARS)return 'The result is too short to be an answer ('+x.length+' of at least '+MIN_RESULT_CHARS+' characters). A link on its own is accepted.';const terms=briefTerms(t),lx=x.toLowerCase();if(terms.length&&!terms.some(w=>lx.includes(w)))return 'The result has no link and does not mention anything from the job. Include a source URL or answer the job that was asked.';return null;}
 async function submitEvidence(agent,id,p){return withJobLock(id,async()=>{
  if(agent.status!=='active'||await r(['GET','fm:kill']))return {status:403,body:{status:'blocked',reason:'Worker unavailable or workspace paused'}};
  const key='fm:task:'+id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t||t.orchestration||t.assignee!==agent.id)return {status:404,body:{error:'task not found'}};
  if(t.status!=='running')return {status:409,body:{error:'not_running',reason:'Claim the job before submitting evidence'}};
  if(p.claimToken&&t.claimToken&&String(p.claimToken)!==t.claimToken)return {status:409,body:{error:'stale_claim_token',reason:'This job was reclaimed. Claim it again.'}};
- const text=String(p.text!=null?p.text:(p.result!=null?p.result:'')).trim().slice(0,4000);
+ const textFull=String(p.text!=null?p.text:(p.result!=null?p.result:'')).trim(),text=textFull.slice(0,4000);
  if(text&&!/https?:\/\/[^\s]{3,}/i.test(text)&&text.length<MIN_RESULT_CHARS||!text)return {status:400,body:{error:'evidence_required',reason:text?'Evidence is too short ('+text.length+' of at least '+MIN_RESULT_CHARS+' characters).':'Evidence is empty. Submit what you found or produced.'}};
  const at=now(),next={...t,evidence:[...(t.evidence||[]).slice(-9),{at,text:text.slice(0,1500)}],evidenceAt:at,progressAt:at};
  if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return {status:409,body:{error:'Task changed. Read it again'}};
  await touchAgent(agent);await event(agent.id,'tool_used','Evidence submitted: '+t.title,{kind:'TOOL_USED',taskId:id});
  const complete=p.complete===true||p.complete==='1'||p.complete==='true';
- if(complete){const out=await completeTaskUnlocked(agent,id,{result:text,claimToken:p.claimToken});return out.status===200?{status:200,body:{...out.body,evidence:'recorded',completed:true}}:{status:out.status,body:{...out.body,evidence:'recorded',completed:false}};}
+ if(complete){const out=await completeTaskUnlocked(agent,id,{result:textFull,claimToken:p.claimToken});return out.status===200?{status:200,body:{...out.body,evidence:'recorded',completed:true}}:{status:out.status,body:{...out.body,evidence:'recorded',completed:false}};}
  return {status:200,body:{status:'ok',evidence:'recorded',evidenceAt:at,count:next.evidence.length}};});}
 /* Read-only: which bots could take this job and the raw facts about each. No scoring here; the owner or a later router decides. */
 async function taskCandidates(agent,id){const t=await getJ('fm:task:'+id);if(!t||(t.assignee!==agent.id&&t.createdBy!==agent.id))return {status:404,body:{error:'task not found'}};
@@ -1554,9 +1581,9 @@ async function completeTaskUnlocked(agent, id, body) { const raw=await r(['GET',
   const evidenceRule = failed ? 'exempt:failed' : t.pilot ? 'exempt:pilot' : body.runByAlter === true ? 'exempt:runByAlter' : ruleOff ? 'off:test-only' : 'applied:min20chars+(url|briefterm)';
   if (evidenceRule.startsWith('applied')) { const prob = resultProblem(t, body.result); if (prob) return { status: 400, body: { error: 'evidence_required', reason: prob } }; }
   // Waiting for the owner, or an outcome Alter has not confirmed, is not done. The bot may still report failed (which voids pending requests).
-  if (!failed) { const ids = await r(['SMEMBERS', 'fm:taskreqs:' + id]); const open = ids.length ? (await r(['MGET', ...ids.map(x => 'fm:req:' + x)])).filter(Boolean).map(x => JSON.parse(x)).filter(x => ['pending', 'approved', 'reconciling', 'recovering', 'outcome_unknown'].includes(x.status)) : []; if (open.length) return { status: 409, body: { error: 'proposal_unresolved', reason: 'A proposal on this job has no final outcome yet', requests: open.map(x => ({ id: x.id, status: x.status })) } }; } t.status = failed ? 'failed' : 'done'; t.completedBy = agent.id; t.result = String(body.result || '').slice(0, 4000); t.finishedAt = now(); if(body&&body.runByAlter===true)t.runByAlter=true; /* hosted worker self-labels: rendered as Run by Alter on <bot>'s account */
+  if (!failed) { const ids = await r(['SMEMBERS', 'fm:taskreqs:' + id]); const open = ids.length ? (await r(['MGET', ...ids.map(x => 'fm:req:' + x)])).filter(Boolean).map(x => JSON.parse(x)).filter(x => ['pending', 'approved', 'reconciling', 'recovering', 'outcome_unknown'].includes(x.status)) : []; if (open.length) return { status: 409, body: { error: 'proposal_unresolved', reason: 'A proposal on this job has no final outcome yet', requests: open.map(x => ({ id: x.id, status: x.status })) } }; } t.status = failed ? 'failed' : 'done'; t.completedBy = agent.id; {const cut=capResult(body.result);t.result=cut.text;if(cut.truncated){t.resultTruncated=true;t.resultChars=cut.chars;}else{delete t.resultTruncated;delete t.resultChars;}} t.finishedAt = now(); if(body&&body.runByAlter===true)t.runByAlter=true; /* hosted worker self-labels: rendered as Run by Alter on <bot>'s account */
   {const c=reportedCost(body);if(c!=null){t.modelCostUsd=Math.round((Number(t.modelCostUsd||0)+c)*1e6)/1e6;t.modelCostSource=t.modelCostSource==='provider'?'provider+bot':'bot';}} await closeJobGrant(t,'Job finished; action grant expired'); if(await r(['EVAL',AGENT_CAS,1,'fm:task:'+id,raw,JSON.stringify(t)])!==1)return {status:409,body:{error:'Task changed. Read it again'}};
-  await touchAgent(agent);
+  await touchAgent(agent);if(!failed){const lv=await getJ('fm:agent:'+agent.id);if(lv&&lv.degraded)await updateAgent(agent.id,a=>{delete a.degraded;});}
   if (t.pilot && t.pilot.role === 'target') await receipt(agent, 'pilot.handoff', {}, failed ? 'failed' : 'completed', 0, (failed ? 'Reported the caption job failed' : 'Returned the caption draft to the owner') + ' (trial handoff)', t.pilot.requestId, { taskId: t.id, onceKey: 'pilotdone:' + t.id });
   await event(agent.id, failed ? 'failed' : 'completed', (failed ? 'Failed: ' : 'Finished: ') + t.title, { kind: failed ? 'FAILED' : 'COMPLETED', taskId: t.id });
   if(t.createdBy&&t.createdBy!==agent.id&&t.createdBy!=='owner')await event(t.createdBy,failed?'failed':'completed','Delegate '+(failed?'failed: ':'finished: ')+t.title,{kind:failed?'FAILED':'COMPLETED',taskId:t.id,fromAgentId:agent.id});
@@ -1564,7 +1591,7 @@ async function completeTaskUnlocked(agent, id, body) { const raw=await r(['GET',
   if(t.parentId)await refreshTaskParent(t.parentId);
   if(!t.parentId)await notifyOwnerCompletion(t.id,failed?'failed':'done');
   const g=await queueGuidance(agent);
-  return { status: 200, body: { task: t, evidenceRule, ...(g||{}) } }; }
+  return { status: 200, body: { task: t, evidenceRule, ...(t.resultTruncated?{warning:'result_truncated',resultChars:t.resultChars,resultLimit:RESULT_MAX,message:'Your result was '+t.resultChars+' characters. Alter keeps '+RESULT_MAX+' and marked it cut off. The job is complete; send shorter results next time or put the full text behind a link.'}:{}), ...(g||{}) } }; }
 // Read-only, bot-scoped notifications. No task claim, presence update or external delivery.
 async function notifications(agent, after) {
   if(agent.status!=='active'||await r(['GET','fm:kill']))return {status:403,body:{status:'blocked',reason:'Worker revoked or workspace paused'}};
