@@ -3,7 +3,7 @@
 // Owner-named bots keep the angle fan-out; a single-ask collab phrase keeps it too. Titles truncate at word boundaries,
 // never mid-word; the receipt headline never claims a queued job "finished", and the lede never repeats the title.
 // In-memory store, no network.
-const fs=require('fs'),vm=require('vm'),assert=require('assert');const src=fs.readFileSync('api/index.js','utf8')+'\nmodule.exports.t={planTaskParts,createTaskParts,refreshTaskParent,claimTask,completeTask,newTask,setJ,getJ,r,listTasks,combinedPublicResult};';const c={require,module:{exports:{}},process:{env:{ALTER_EVIDENCE_RULE:'off',}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,c);const f=c.module.exports.t;
+const fs=require('fs'),vm=require('vm'),assert=require('assert');const src=fs.readFileSync('api/index.js','utf8')+'\nmodule.exports.t={planTaskParts,createTaskParts,refreshTaskParent,claimTask,completeTask,newTask,setJ,getJ,r,listTasks,combinedPublicResult};';const c={require,module:{exports:{}},process:{env:{}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,Object.assign(c,{__alterTestEvidenceOff:true}));const f=c.module.exports.t;
 const mk=(id,name,extra)=>f.setJ('fm:agent:'+id,{id,name,status:'active',providerId:id,lastSeen:new Date().toISOString(),pollSec:300,permissions:{},limits:{},...extra}).then(()=>f.r(['SADD','fm:agents',id]));
 c.process.env.ALTER_FANOUT='1';c.process.env.ALTER_FANOUT_INSTINCT='1';
 const BOSTON='Research 5 Boston-area startups that would benefit from a control layer for their AI bots, write a short cold opener for each, and check which ones we could realistically demo to this week';
