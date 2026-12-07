@@ -79,6 +79,7 @@
   function describe(t, ctx) {
     const now = ctx.now, by = ctx.byId, a = t.assignee && ctx.agents.get(t.assignee), name = a ? a.name : null, detail = [];
     const pend = (ctx.requests || []).filter(q => q && q.status === 'pending' && q.taskId === t.id);
+    if (t.status === 'failed' && t.blocked && phaseOf(t) === 'notrun') return { phase: 'notrun', label: 'Blocked', reason: 'blocked', detail: [t.blocked.reason || ('Blocked: part ' + ((t.blocked.byIndex || 0) + 1) + ' stopped. It needs a new owner.')], ageMs: null };
     if (['done', 'failed', 'dismissed'].includes(t.status)) return { phase: phaseOf(t), label: { done: 'Finished', failed: 'Didn\'t finish', stopped: 'Stopped', notrun: 'Not run' }[phaseOf(t)] || 'Ended', reason: null, detail, ageMs: null };
     if (pend.length) return { phase: 'waiting', label: 'Waiting for you', reason: 'approval', detail: [(name || 'The bot') + ' asked to ' + (pend[0].label ? String(pend[0].label).toLowerCase() : 'take an action')], ageMs: now - (ms(pend[0].createdAt) || now) };
     if (t.status === 'running') {
