@@ -13,8 +13,8 @@ async function fakeFetch(url,o={}){const u=new URL(url);if(u.hostname!=='api.res
  if(R.mode==='timeout')throw Object.assign(Error('timeout'),{name:'TimeoutError'});if(R.mode==='422')return res(422,{message:'Invalid'});
  const k=o.headers['idempotency-key'];if(R.keys.has(k))return res(200,R.keys.get(k));R.sends++;const out={id:'em_'+R.sends};R.keys.set(k,out);return res(200,out);}
 const res=(s,j)=>({ok:s>=200&&s<300,status:s,json:async()=>j,text:async()=>JSON.stringify(j)});
-const env={ALTER_EVIDENCE_RULE:'off',RESEND_API_KEY:'re_test_fixture',WAKE_EMAIL_FROM:'Alter <alerts@alter.example>',ALTER_EMAIL_ALLOWED_TO:'owner@example.com',WAKE_INSTINCT_EMAIL:'instinct-inbox@owner.example'};
-const ctx={require,module:{exports:{}},process:{env},global:{},console,fetch:fakeFetch,setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,ctx);const f=ctx.module.exports.t;
+const env={RESEND_API_KEY:'re_test_fixture',WAKE_EMAIL_FROM:'Alter <alerts@alter.example>',ALTER_EMAIL_ALLOWED_TO:'owner@example.com',WAKE_INSTINCT_EMAIL:'instinct-inbox@owner.example'};
+const ctx={require,module:{exports:{}},process:{env},global:{},console,fetch:fakeFetch,setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,Object.assign(ctx,{__alterTestEvidenceOff:true}));const f=ctx.module.exports.t;
 const H={host:'localhost',origin:'http://localhost'};
 async function call(method,p,body,agent){let out;const r={status(n){this.code=n;return this},json(j){out={code:this.code||200,j};return out},setHeader(){},end(){out={code:this.code||204};return out}};await f.routes({method,headers:H,url:'/api'+p,gatewayKeyAuth:!!agent},r,p.split('?')[0],body||{},agent||null);return out;}
 const mail={to:'owner@example.com',subject:'Weekly summary',text:'Here is the summary you asked for.'};
