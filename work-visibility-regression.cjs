@@ -9,7 +9,7 @@
 const fs=require('fs'),vm=require('vm'),path=require('path'),assert=require('assert'),crypto=require('crypto');
 const M=require('./public/js/work-model.js');
 const API=path.join(__dirname,'api/index.js'),src=fs.readFileSync(API,'utf8')+'\nmodule.exports.t={setJ,getJ,sha,als,createAgent,r};';
-const sends=[];const ctx={require:require('module').createRequire(API),module:{exports:{}},process:{env:{RESEND_API_KEY:'re_synthetic',WAKE_EMAIL_FROM:'Alter <wake@mail.example>',ALTER_EMAIL_ALLOWED_TO:'bot@example.com'}},global:{},console:{log(){},warn(){},error(){}},
+const sends=[];const ctx={require:require('module').createRequire(API),module:{exports:{}},process:{env:{ALTER_EVIDENCE_RULE:'off',RESEND_API_KEY:'re_synthetic',WAKE_EMAIL_FROM:'Alter <wake@mail.example>',ALTER_EMAIL_ALLOWED_TO:'bot@example.com'}},global:{},console:{log(){},warn(){},error(){}},
  fetch:async(u,o)=>{sends.push(String(u));return {ok:true,status:200,json:async()=>({})};},setTimeout,clearTimeout,URL,AbortSignal,Buffer};
 vm.runInNewContext(src,ctx);const h=ctx.module.exports,f=h.t,sha=f.sha;
 async function http(method,url,{key,cookie,body}={}){let o;const headers={host:'localhost',origin:'http://localhost'};if(key)headers.authorization='Bearer '+key;if(cookie)headers.cookie='fm_sess='+cookie;const res={setHeader(){},status(c){this.c=c;return this},json(j){o={code:this.c||200,j}},send(b){o={code:this.c||200,j:b}},end(){o={code:204}}};await h({method,url,headers,body:body||{}},res);return o;}
