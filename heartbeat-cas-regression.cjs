@@ -3,7 +3,7 @@ const fs=require('fs'),vm=require('vm'),assert=require('assert');
 let src=fs.readFileSync(require('path').join(__dirname,'api/index.js'),'utf8');
 src=src.replace('async function r(cmd0) {',`let hook=null;async function r(cmd0) {if(hook && cmd0[0]==='SET' && cmd0[1]==='fm:seen:a'){let h=hook;hook=null;await h();}`);
 src+='\nmodule.exports.t={touchAgent,reportEvent,gatewayAct,getJ,setJ,r,updateAgent,listAgents,als,mem,AGENT_CAS,setHook:f=>hook=f};';
-const ctx={require,module:{exports:{}},process:{env:{ALTER_EVIDENCE_RULE:'off',}},global:{},console,fetch:()=>{throw Error('NETWORK FORBIDDEN')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,ctx);const f=ctx.module.exports.t;
+const ctx={require,module:{exports:{}},process:{env:{}},global:{},console,fetch:()=>{throw Error('NETWORK FORBIDDEN')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,Object.assign(ctx,{__alterTestEvidenceOff:true}));const f=ctx.module.exports.t;
 const base=()=>({id:'a',name:'test',createdAt:'2026-10-07',status:'active',lastSeen:null,permissions:{'notes.write':'AUTO'},limits:{perActionCents:10,dailyCents:50}});
 await (async()=>{
  for(const name of ['touchAgent','reportEvent','gatewayAct']){
@@ -28,7 +28,7 @@ await (async()=>{
 async function suite1(){
 const fs=require('fs'),vm=require('vm'),assert=require('assert');let src=fs.readFileSync(require('path').join(__dirname,'api/index.js'),'utf8');
 src=src.replace('async function r(cmd0) {',`let onRevokeEvent=null;async function r(cmd0){if(cmd0[0]==='LPUSH'&&cmd0[1]==='fm:events'&&String(cmd0[2]).includes('Owner revoked')&&onRevokeEvent)await onRevokeEvent();`);
-src+='\nmodule.exports.t={routes,r,setJ,getJ,fullState,setHook:f=>onRevokeEvent=f};';const ctx={require,module:{exports:{}},process:{env:{ALTER_EVIDENCE_RULE:'off'}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,ctx);let f=ctx.module.exports.t;
+src+='\nmodule.exports.t={routes,r,setJ,getJ,fullState,setHook:f=>onRevokeEvent=f};';const ctx={require,module:{exports:{}},process:{env:{}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,Object.assign(ctx,{__alterTestEvidenceOff:true}));let f=ctx.module.exports.t;
 async function call(op,body={}){let out;const res={status(n){this.code=n;return this},json(j){out={code:this.code||200,j};return out}};await f.routes({method:'POST',headers:{host:'localhost',origin:'http://localhost'}},res,'/agents/a/'+op,body,null);return out;}
 await (async()=>{await f.setJ('fm:agent:a',{id:'a',name:'test',status:'active',permissions:{},limits:{},createdAt:'2026-10-07'});await f.r(['SADD','fm:agents','a']);
  f.setHook(async()=>{assert.equal((await f.getJ('fm:agent:a')).status,'revoked');});assert.equal((await call('revoke')).code,200);console.log('PASS revoke persisted before event/cancellation');
@@ -40,7 +40,7 @@ await (async()=>{await f.setJ('fm:agent:a',{id:'a',name:'test',status:'active',p
 async function suite2(){
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const src=fs.readFileSync(require('path').join(__dirname,'api/index.js'),'utf8')+'\nmodule.exports.test={chatTask,taskForAgent,completeTask,reportEvent,setJ,getJ,r,execute,fullState,policy,mem};';
-const ctx={require,module:{exports:{}},process:{env:{ALTER_EVIDENCE_RULE:'off'}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,ctx);const f=ctx.module.exports.test;
+const ctx={require,module:{exports:{}},process:{env:{}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,Object.assign(ctx,{__alterTestEvidenceOff:true}));const f=ctx.module.exports.test;
 await (async()=>{const a={id:'a',name:'Instinct',status:'active',permissions:{'work.handoff':'AUTO'},limits:{}},b={id:'b',name:'External worker',status:'active',permissions:{},limits:{}};await f.setJ('fm:agent:a',a);await f.setJ('fm:agent:b',b);await f.r(['SADD','fm:agents','a']);await f.r(['SADD','fm:agents','b']);
 let j=await f.chatTask(a,{source_id:'owner-message-1',title:'Real chat task'});assert.equal(j.body.task.status,'running');const id=j.body.task.id;
 const doubles=await Promise.all(Array.from({length:8},()=>f.chatTask(a,{source_id:'owner-message-2',title:'Concurrent'})));assert.equal(new Set(doubles.map(x=>x.body.task.id)).size,1);assert.equal((await f.r(['LRANGE','fm:tasklist',0,99])).filter(x=>x===doubles[0].body.task.id).length,1);
@@ -54,7 +54,7 @@ console.log('PASS chat ingress, concurrent idempotency, presence, association, h
 
 }
 async function suite3(){
-const fs=require('fs'),vm=require('vm'),assert=require('assert');const src=fs.readFileSync(require('path').join(__dirname,'api/index.js'),'utf8')+'\nmodule.exports.f={r,setJ,sha};';const ctx={require,module:{exports:{}},process:{env:{ALTER_EVIDENCE_RULE:'off'}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,ctx);const h=ctx.module.exports,f=h.f;
+const fs=require('fs'),vm=require('vm'),assert=require('assert');const src=fs.readFileSync(require('path').join(__dirname,'api/index.js'),'utf8')+'\nmodule.exports.f={r,setJ,sha};';const ctx={require,module:{exports:{}},process:{env:{}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,Object.assign(ctx,{__alterTestEvidenceOff:true}));const h=ctx.module.exports,f=h.f;
 async function call(path,method,body,key){let out;const res={code:200,setHeader(){return this},status(n){this.code=n;return this},json(v){out={code:this.code,json:v};return out},end(){out={code:this.code};return out}};await h({url:'/api'+path,method,body,headers:{host:'localhost',authorization:'Bearer '+key}},res);return out}
 await (async()=>{const key='LOCAL_TEST_KEY',id='local';await f.setJ('fm:agent:'+id,{id,name:'Test',status:'active',permissions:{},limits:{}});await f.r(['SET','fm:key:'+f.sha(key),id]);
 // resolveAgent uses its global index; bootstrap through the same mapping.
