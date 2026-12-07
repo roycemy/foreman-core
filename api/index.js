@@ -824,7 +824,9 @@ async function notifyOwnerCompletion(taskId, state) {
 const PARALLEL_PICKUP_MS=Math.max(60000,parseInt(process.env.ALTER_PARALLEL_PICKUP_MS,10)||300000);
 const noPickup=t=>t&&t.status==='failed'&&t.result==='Not run — no pickup';
 async function refreshTaskParent(id){return withJobLock(id,async()=>{const p=await getJ('fm:task:'+id);if(!p?.orchestration||p.status!=='running')return;const parts=await Promise.all(p.partIds.map(id=>getJ('fm:task:'+id)));if(parts.some(t=>!t))return;const killed=!!await r(['GET','fm:kill']);for(let i=1;i<parts.length;i++){const t=parts[i];if(killed||t.status!=='waiting'||parts.some(x=>['failed','dismissed'].includes(x.status)&&!noPickup(x)))continue;let ready=false,ctx='';if(t.dependsOnAll&&t.dependsOnAll.length){const deps=parts.filter(x=>t.dependsOnAll.includes(x.id));if(deps.length===t.dependsOnAll.length&&deps.every(x=>x.status==='done'||noPickup(x))){ready=true;ctx=deps.map(d=>d.status==='done'?'Completed parallel part: '+d.title+'\n'+d.result:'Parallel part not run - no pickup: '+d.title).join('\n\n');}}else if(parts[i-1].status==='done'){ready=true;ctx='Previous completed part: '+parts[i-1].title+'\n'+parts[i-1].result;}if(!ready)continue;const raw=JSON.stringify(t);t.status='queued';t.context=ctx.slice(0,4000);if(await r(['EVAL',AGENT_CAS,1,'fm:task:'+t.id,raw,JSON.stringify(t)])!==1)return;if(t.assignee){const a=await getJ('fm:agent:'+t.assignee);if(a)await maybeWakeBot(a,t.id);if(a&&String(a.providerId||'').toLowerCase()==='instinct'&&autoclaimOn())await autoclaimInstinctTasks();}}
- const failed=parts.some(t=>['failed','dismissed'].includes(t.status)&&!noPickup(t));if(failed){for(const t of parts)if(t.status==='waiting'){t.status='failed';t.notRun=true;t.result='Not run: an earlier part stopped.';t.finishedAt=now();await setJ('fm:task:'+t.id,t);}}
+ const failed=parts.some(t=>['failed','dismissed'].includes(t.status)&&!noPickup(t));
+ /* Later parts of a failed chain are marked Not run and carry blocked={by,byIndex}: the owner can give the failed part a new owner (POST /tasks/:id/retry) and the chain reopens. */
+ if(failed){const hf=parts.find(t=>t.status==='failed'&&!noPickup(t));for(const t of parts)if(t.status==='waiting'){t.status='failed';t.notRun=true;t.result='Not run: an earlier part stopped.';t.finishedAt=now();if(hf)t.blocked={by:hf.id,byTitle:hf.title,byIndex:hf.partIndex,at:now(),reason:'Blocked: part '+(hf.partIndex+1)+' stopped. It needs a new owner.'};await setJ('fm:task:'+t.id,t);}}
  const terminal=parts.every(t=>['done','failed','dismissed'].includes(t.status));const stateKey=parts.map(t=>t.id+':'+t.status+':'+(t.finishedAt||'')).join('|');if(p.partsState===stateKey)return;p.partsState=stateKey;p.status=terminal?(failed?'failed':'done'):'running';p.progressAt=now();p.result=parts.filter(t=>t.result).map(t=>'Part '+(t.partIndex+1)+': '+t.title+' ['+t.status+']\n'+t.result).join('\n\n').slice(0,4000);if(terminal){p.finishedAt=now();await r(['SREM','fm:activePlans',id]);}await setJ('fm:task:'+id,p);bust();if(terminal)await notifyOwnerCompletion(id,failed?'failed':'done');});}
 const ASLEEP_FALLBACK_MAX = 3;
 /* Queued-job fallback sweep: an auto-routed queued job whose bot missed two of its own check-in beats -
@@ -977,6 +979,22 @@ async function assignTask(id,body){return withJobLock(id,async()=>{
  bust();await event(a.id,'assigned','Owner assigned "'+t.title+'"',{kind:'WAITING',taskId:id});
  if(a.hosted)await runHosted(a,next);else await maybeWakeBot(a, id);
  return {status:200,body:{task:await getJ(key)}};});}
+/* Give a failed part of a plan a new owner. The part goes back to queued under that bot, later parts unblock, the plan keeps running. */
+async function retryPart(id,body){const out=await withJobLock(id,async()=>{
+ if(await r(['GET','fm:kill']))return {status:403,body:{error:'Workspace is paused'}};
+ const key='fm:task:'+id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t||t.partIndex==null||!t.parentId)return {status:404,body:{error:'Part not found'}};
+ if(t.status!=='failed'||noPickup(t)||t.notRun||t.result==='Stopped by owner')return {status:409,body:{error:'Only a part that ran and failed can be given a new owner. Refresh.'}};
+ const par=await getJ('fm:task:'+t.parentId);if(!par||par.status==='done'||par.result==='Stopped by owner')return {status:409,body:{error:'This plan is not open for a retry.'}};
+ const a=await getJ('fm:agent:'+body.assignee);if(!a||a.status!=='active'||a.harness||a.hosted)return {status:400,body:{error:'Choose an active external bot'}};if(a.paused)return {status:409,body:{error:a.name+' is paused'}};
+ const next={...t,status:'queued',assignee:a.id,assignedAt:now(),assignedBy:'owner',retries:(t.retries||0)+1,previousAssignee:t.assignee||null,previousResult:t.result||null};
+ for(const k of ['result','finishedAt','startedAt','claimedAt','progressAt','claimToken','failedAt','needsAttention','leaseBrokenAt'])delete next[k];
+ if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return {status:409,body:{error:'Part changed. Refresh.'}};
+ bust();await event(a.id,'assigned','Owner gave "'+t.title+'" a new owner',{kind:'WAITING',taskId:id});return {status:200,body:{task:next}};});
+ if(out.status!==200)return out;
+ const t=out.body.task,par=await getJ('fm:task:'+t.parentId);
+ if(par){for(const k of (par.partIds||[])){const x=await getJ('fm:task:'+k);if(x&&x.blocked&&x.blocked.by===id&&x.notRun){x.status='waiting';delete x.notRun;delete x.result;delete x.finishedAt;delete x.blocked;await setJ('fm:task:'+x.id,x);}}par.status='running';delete par.finishedAt;delete par.result;par.partsState='';par.progressAt=now();await setJ('fm:task:'+par.id,par);await r(['SADD','fm:activePlans',par.id]);bust();await refreshTaskParent(par.id);}
+ const a=await getJ('fm:agent:'+t.assignee);if(a)await maybeWakeBot(a,id);
+ out.body.task=await getJ('fm:task:'+id);return out;}
 async function dismissTask(id){return withJobLock(id,async()=>{
  const key='fm:task:'+id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t)return {status:404,body:{error:'Job not found'}};
  if(t.status!=='queued'||t.assignee)return {status:409,body:{error:'Only a queued job with no bot can be dismissed. Refresh.'}};
@@ -2886,6 +2904,7 @@ async function routes(req, res, path, body, agentPre) {
     // Trial jobs keep their bots and their trial grant: the owner stops them instead of moving or re-granting them.
     {const gm=path.match(/^\/tasks\/(\w+)\/(assign|reassign|grant)$/);if(gm&&req.method==='POST'){const pt=await getJ('fm:task:'+gm[1]);if(pt&&pt.pilot)return res.status(409).json({error:'trial_job',reason:'Trial jobs keep their bots and grant. Stop the job instead.'});}}
     {const am=path.match(/^\/tasks\/(\w+)\/assign$/);if(am&&req.method==='POST'){if(req.headers.origin!==origin)return res.status(403).json({error:'origin'});return send(await assignTask(am[1],body));}}
+    {const rm=path.match(/^\/tasks\/(\w+)\/retry$/);if(rm&&req.method==='POST'){if(req.headers.origin!==origin)return res.status(403).json({error:'origin'});return send(await retryPart(rm[1],body));}}
     {const dm=path.match(/^\/tasks\/(\w+)\/dismiss$/);if(dm&&req.method==='POST'){if(req.headers.origin!==origin)return res.status(403).json({error:'origin'});return send(await dismissTask(dm[1]));}}
     {const sm=path.match(/^\/tasks\/(\w+)\/stop$/);if(sm&&req.method==='POST'){if(req.headers.origin!==origin)return res.status(403).json({error:'origin'});return send(await stopTask(sm[1]));}}
     if(path.startsWith('/public-receipts'))res.setHeader('Cache-Control','no-store');
