@@ -3,9 +3,9 @@
 const fs=require('fs'),vm=require('vm'),path=require('path'),assert=require('assert'),crypto=require('crypto');
 let off=0;class FD extends Date{constructor(...a){if(a.length)super(...a);else super(Date.now()+off)}static now(){return Date.now()+off}}
 const API=path.join(__dirname,'api/index.js'),src='Date=FD;'+fs.readFileSync(API,'utf8')+'\nmodule.exports.t={setJ,getJ,sha,als,createAgent};';
-const ctx={FD,require:require('module').createRequire(API),module:{exports:{}},process:{env:{ALTER_EVIDENCE_RULE:'off',RESEND_API_KEY:'re_synthetic',WAKE_EMAIL_FROM:'Alter <wake@mail.example>',ALTER_EMAIL_ALLOWED_TO:'bot@example.com'}},global:{},console:{log(){},warn(){},error(){}},
+const ctx={FD,require:require('module').createRequire(API),module:{exports:{}},process:{env:{RESEND_API_KEY:'re_synthetic',WAKE_EMAIL_FROM:'Alter <wake@mail.example>',ALTER_EMAIL_ALLOWED_TO:'bot@example.com'}},global:{},console:{log(){},warn(){},error(){}},
  fetch:async()=>{off+=4000;return {ok:true,status:200,json:async()=>({})};},setTimeout,clearTimeout,URL,AbortSignal,Buffer};
-vm.runInNewContext(src,ctx);const h=ctx.module.exports,f=h.t;const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
+vm.runInNewContext(src,Object.assign(ctx,{__alterTestEvidenceOff:true}));const h=ctx.module.exports,f=h.t;const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
 async function http(method,url,{key,cookie,body}={}){let o;const headers={host:'localhost',origin:'http://localhost'};if(key)headers.authorization='Bearer '+key;if(cookie)headers.cookie='fm_sess='+cookie;const res={setHeader(){},status(c){this.code=c;return this},json(j){o={code:this.code||200,j}},send(b){o={code:this.code||200,j:b}},end(){o={code:this.code||204}}};await h({method,url,headers,body:body||{}},res);return o;}
 (async()=>{const ws='ws_pt';await f.setJ('gl:user:'+sha('o@pt.example'),{id:'u',email:'o@pt.example',ws});await f.setJ('gl:sess:'+sha('ck'),{uid:'u',email:'o@pt.example',ws});
  const b=await f.als.run({ws},()=>f.createAgent('Bot','x','custom',false,{preset:'balanced'}));
