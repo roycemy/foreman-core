@@ -1,0 +1,71 @@
+/* Alter HQ · one combined receipt in place (answer-receipt.js). Matches the approved v3 type: 14.5/1.55, en-dash bullets, hanging numbers. Existing tokens and the app font only. */
+.ar{font-size:14.5px;line-height:1.55;color:var(--ink)}
+.ar-title{margin:0 0 8px;font-size:20px;line-height:1.2;font-weight:600;letter-spacing:-.03em;overflow-wrap:anywhere}
+.ar .md{overflow-wrap:anywhere}
+.ar .md p{margin:0 0 10px}
+.ar .md h4{margin:26px 0 8px;font-size:13px;line-height:1.35;font-weight:600;letter-spacing:-.01em;color:var(--stone)}
+.ar .md h4:first-child,.ar .md h4:first-of-type{margin-top:12px}
+.ar .md ul,.ar .md ol{margin:0 0 10px;padding:0;list-style:none;display:flex;flex-direction:column;gap:10px}
+.ar .md li{margin:0;padding-left:1.15em;position:relative;font-size:14.5px;line-height:1.55;overflow-wrap:anywhere}
+.ar .md ul li::before{content:"–";position:absolute;left:0;color:var(--mute)}
+.ar .md ol{counter-reset:n}
+.ar .md ol li{counter-increment:n}
+.ar .md ol li::before{content:counter(n) ".";position:absolute;left:0;color:var(--mute);font-variant-numeric:tabular-nums}
+.ar .md code{font-size:.92em;background:var(--line);border-radius:4px;padding:0 4px}
+.ar-link{color:var(--ink);font-weight:500;text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(18,18,18,.35)}
+.ar-link:hover{text-decoration-color:currentColor}
+.ar-none{margin:0;color:var(--stone)}
+.ar h5{margin:0 0 8px;font-size:13px;font-weight:600;letter-spacing:-.01em;color:var(--stone)}
+.ar-did,.ar-src{margin-top:22px}
+.ar-did ol{list-style:none;margin:0;padding:0}
+.ar-step{position:relative}
+.ar-sh{display:flex;align-items:center;gap:8px;width:100%;min-height:38px;padding:6px 2px;background:none;border:0;text-align:left;font:inherit;color:inherit;cursor:default;border-radius:10px}
+button.ar-sh{cursor:pointer}
+button.ar-sh:hover{background:rgba(18,18,18,.035)}
+.ar-sh .av{flex:none}
+.av.ar-plain{background:var(--surface);color:var(--stone);box-shadow:inset 0 0 0 1px var(--line-2)}
+.ar-st{flex:1;min-width:0;display:flex;flex-direction:column}
+.ar-st b{font-size:13.5px;line-height:1.3;font-weight:600;letter-spacing:-.01em}
+.ar-st span{font-size:12.5px;line-height:1.4;color:var(--stone)}
+.ar-step.bad .ar-st span{color:var(--vermilion)}
+.ar-chev{flex:none;color:var(--mute);transition:transform .2s ease}
+button.ar-sh[aria-expanded=true] .ar-chev{transform:rotate(180deg)}
+.ar-ok{flex:none;color:var(--ink)}
+.ar-sb{margin:0 0 8px 30px;padding:10px 12px 12px;background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line);border-radius:12px;font-size:13.5px;line-height:1.5}
+.ar-sb.md h4{margin-top:0;font-size:12.5px}
+.ar-sb.md li{font-size:13.5px;line-height:1.5}
+.ar-src ul{list-style:none;margin:0;padding:0}
+.ar-src li a{display:flex;align-items:center;gap:10px;padding:9px 2px;border-bottom:1px solid var(--line);color:inherit;text-decoration:none;border-radius:8px}
+.ar-src li:last-child a{border-bottom:0}
+.ar-src li a:hover{background:rgba(18,18,18,.035)}
+.ar-src li span{font-size:13.5px;font-weight:500;flex:1;min-width:0}
+.ar-ext{color:var(--mute);flex:none}
+.ar-note{margin:8px 2px 0;font-size:12.5px;line-height:1.4;color:var(--mute)}
+.ar-share{display:flex;justify-content:flex-end;margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
+.ar-sharebtn{width:auto;min-height:40px;padding:0 16px}
+/* phone chat: the team's answer bubble spans the chat; avatars sit on their own line above it, never over text */
+#v-inbox .msg.ar-msg{flex-direction:column;align-items:stretch;gap:6px;max-width:100%;width:100%}
+#v-inbox .ar-who{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mute);padding-left:2px}
+#v-inbox .msg .bub.ar-bub{padding:14px 16px;border-radius:18px 18px 18px 6px}
+#v-inbox .msg .bub.ar-bub b{display:inline;margin:0;font-size:inherit}
+#v-inbox .msg .bub.ar-bub .ar-st b{display:block;font-size:13.5px}
+#v-inbox .msg .bub.ar-bub .ar-title{display:block}
+#v-inbox .msg .bub.ar-bub small{display:block;margin-top:1px;font-size:12px}
+@media (max-width:760px){
+  #v-inbox .ar-src li a{min-height:44px}
+  #v-inbox .ar-sharebtn{width:100%;min-height:44px}
+  button.ar-sh{min-height:44px}
+}
+/* desktop Work: 400px, already expanded in the row; height is set in work.js so the panel ends above the ask bar */
+.wi-hd{display:block;width:100%;padding:0;background:none;border:0;text-align:left;font:inherit;color:inherit;cursor:pointer}
+.wi-hd:focus-visible{outline:2px solid var(--ink);outline-offset:4px;border-radius:6px}
+.wi-hd .wi-meta{display:block;margin-top:2px}
+.wi-rcpt{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.wpanel.has-rcpt{padding-bottom:14px}
+.wpanel.has-rcpt .wbody{padding-bottom:8px}
+/* floor: one small note when a team job finishes; clicking it opens Work with that receipt expanded */
+.fx.fnote{pointer-events:auto;cursor:pointer;transform:translate(-14%,-100%);display:block;max-width:220px;padding:6px 10px;border-radius:10px 10px 10px 3px;background:var(--surface);color:var(--ink);border:1px solid var(--line);box-shadow:var(--sh2);font:500 12px/1.3 var(--font);text-align:left;white-space:normal}
+.fx.fnote small{display:block;margin-top:1px;color:var(--mute);font-weight:400;font-size:11px}
+.fx.fnote:hover{border-color:var(--ink)}
+.fx.fnote:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.tip .lprog{margin-top:6px}

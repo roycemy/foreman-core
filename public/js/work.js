@@ -6,7 +6,7 @@
   const BB = window.BB, M = window.BBWork, esc = BB.esc, $ = BB.$;
   if (!M) return;
   const W = BB.work = BB.work || {};
-  const ui = { open: false, tab: 'active', updOpen: false, rowOpen: {}, announced: new Set(), prev: null, pulse: 0 };
+  const ui = { open: false, tab: 'active', updOpen: false, rowOpen: {}, announced: new Set(), prev: null, pulse: 0, expanded: null }; // expanded: the one finished run whose receipt is open in its row
   const pending = []; // owner submissions: { ref, path, body, title, state: 'sending'|'failed'|'accepted', error, taskId }
   let ack = null, lastHtml = '', lastBtn = '';
 
@@ -52,8 +52,9 @@
   const coarse = t => Math.floor(t / 15000) * 15000; // text changes at most every 15 s, so the panel is not rebuilt (and focus not lost) every second
   function view() {
     const S = BB.S || {}, now = coarse(BB.now());
-    const fin = M.finishedItems(S, now), unseen = M.unseen(fin, theAck());
-    return { S, now, fin, unseen, unseenIds: new Set(unseen.map(f => f.id)), active: M.activeItems(S, now), fresh: M.freshness(Date.now(), BB.lastSync, BB.offline), loaded: !!BB.S };
+    const fu = id => !!(BB.answerFront && BB.answerFront.isFollowup && BB.answerFront.isFollowup(id));
+    const fin = M.finishedItems(S, now).filter(f => !fu(f.id)), unseen = M.unseen(fin, theAck());
+    return { S, now, fin, unseen, unseenIds: new Set(unseen.map(f => f.id)), active: M.activeItems(S, now).filter(f => !fu(f.id)), fresh: M.freshness(Date.now(), BB.lastSync, BB.offline), loaded: !!BB.S };
   }
   const ageWord = ms => { if (ms == null) return ''; const a = M.ago(ms, BB.now()); return a === 'just now' ? a : a + ' ago'; };
   const CHIP = { queued: 'Queued', running: 'In progress', waiting: 'Waiting', done: 'Finished', partial: 'Partly finished', failed: "Didn't finish", stopped: 'Stopped' };
@@ -106,11 +107,14 @@
     return (rows ? `<ul class="wlist">${rows}</ul>` : `<p class="wempty"><b>Nothing active</b>Work you start shows up here as soon as Alter receives it.</p>`) + updHTML;
   }
   function finishedHTML(v) {
-    if (!v.fin.length) return `<p class="wempty"><b>Nothing finished yet</b>Finished work appears here with a receipt.</p>`;
+    if (!v.fin.length) return `<p class="wempty"><b>Nothing finished yet</b>Finished work appears here with its answer.</p>`;
+    const R = BB.answerReceipt;
     const rows = v.fin.slice(0, 20).map(f => {
-      const meta = [f.bots.join(' + ') || null, f.partsTotal > 1 ? f.partsDone + ' of ' + f.partsTotal + ' parts' : null, ageWord(f.finishedAtMs)].filter(Boolean).join(' · '), isNew = v.unseenIds.has(f.id);
-      return `<li class="wi wf${isNew ? ' is-new' : ''}" data-run="${esc(f.id)}"><div class="wi-top"><b class="wi-title">${isNew ? '<i class="wnew" aria-label="New"></i>' : ''}${esc(f.title)}</b><span class="wchip st-${esc(f.status)}">${esc(CHIP[f.status] || f.status)}</span></div><p class="wi-meta">${esc(meta)}</p>
-        <div class="wi-act"><button class="b ink sm" type="button" data-wreceipt="${esc(f.id)}" data-fk="rcpt-${esc(f.id)}">Show receipt</button></div></li>`;
+      const meta = [f.bots.join(' + ') || null, ageWord(f.finishedAtMs)].filter(Boolean).join(' · '), isNew = v.unseenIds.has(f.id);
+      const on = false, title = R ? R.split(f).title : f.title; /* v4: the row opens the answer in front, it no longer expands in the panel */
+      /* the row header is the disclosure: the one combined receipt opens in place under it (no Show receipt button, no navigation) */
+      return `<li class="wi wf${isNew ? ' is-new' : ''}${on ? ' is-open' : ''}" data-run="${esc(f.id)}"><button class="wi-hd" type="button" data-wexp="${esc(f.id)}" data-fk="exp-${esc(f.id)}" aria-haspopup="dialog"><span class="wi-top"><b class="wi-title">${isNew ? '<i class="wnew" aria-label="New"></i>' : ''}${esc(title)}</b><span class="wchip st-${esc(f.status)}">${esc(CHIP[f.status] || f.status)}</span></span><span class="wi-meta">${esc(meta)}</span></button>
+        ${on ? `<div class="wi-rcpt">${R.html(f, { noTitle: true })}</div>` : ''}</li>`;
     }).join('');
     return `<ul class="wlist">${rows}</ul>${v.unseen.length ? '<div class="wfoot"><button class="wlink" type="button" data-wseen data-fk="seen">Mark all seen</button></div>' : ''}`;
   }
@@ -124,30 +128,52 @@
     const p = panel(); if (!ui.open) { p.hidden = true; return; }
     const html = panelHTML(v); if (!force && html === lastHtml && !p.hidden) return;
     const keep = document.activeElement && p.contains(document.activeElement) ? document.activeElement.dataset.fk : null, body = p.querySelector('.wbody'), top = body ? body.scrollTop : 0;
-    p.hidden = false; p.innerHTML = html; lastHtml = html;
+    p.hidden = false; p.innerHTML = html; lastHtml = html; p.classList.toggle('has-rcpt', ui.tab === 'finished' && !!ui.expanded);
     const nb = p.querySelector('.wbody'); if (nb) nb.scrollTop = top;
     if (keep) { const el = [...p.querySelectorAll('[data-fk]')].find(x => x.dataset.fk === keep); if (el) el.focus({ preventScroll: true }); }
     place();
   }
   function place() {
     const p = panel(), anchor = [...document.querySelectorAll('.wbtn')].find(b => b.offsetParent !== null);
-    if (innerWidth <= 760 || !anchor) { p.classList.add('wsheet'); p.style.top = ''; p.style.right = ''; return; }
-    p.classList.remove('wsheet'); const r = anchor.getBoundingClientRect(); p.style.top = Math.round(r.bottom + 10) + 'px'; p.style.right = Math.max(12, Math.round(innerWidth - r.right)) + 'px';
+    if (innerWidth <= 760 || !anchor) { p.classList.add('wsheet'); p.style.top = ''; p.style.right = ''; p.style.maxHeight = ''; return; }
+    p.classList.remove('wsheet');
+    const r = anchor.getBoundingClientRect(), top = Math.round(r.bottom + 10);
+    p.style.top = top + 'px'; p.style.right = Math.max(12, Math.round(innerWidth - r.right)) + 'px';
+    /* v3 ends the panel above the compose cluster. Live HQ also has #hero ("Tell your team…") above .ask; don't cover either, and leave a gap so the last visible line isn't clipped mid-glyph by the rounded corner. Don't use offsetParent — absolute/fixed nodes can be null. */
+    const visTop = el => {
+      if (!el) return null;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return null;
+      const b = el.getBoundingClientRect();
+      return b.height > 0 && b.width > 0 ? b.top : null;
+    };
+    const tops = [visTop(document.querySelector('#hero')), visTop(document.querySelector('#crew')), visTop(document.querySelector('.ask, #ask'))].filter(v => v != null);
+    const askTop = Math.round(tops.length ? Math.min(...tops) : innerHeight - 96);
+    p.style.maxHeight = Math.max(200, askTop - top - 16) + 'px';
   }
   function paint(force) { if (!BB.S && !pending.length && !force) { paintBtns(view()); return; } const v = view(); paintBtns(v); paintPanel(v, force); }
   W.paint = paint;
 
   function openPanel(btn, tab) {
-    const v = view(); ui.tab = tab || (v.unseen.length ? 'finished' : 'active'); ui.open = true; ui.trigger = btn || ui.trigger; lastHtml = ''; paint(true);
-    const t = panel().querySelector('[aria-selected=true]'); if (t) t.focus();
+    const v = view(); ui.tab = tab || (v.unseen.length ? 'finished' : 'active'); ui.open = true; ui.trigger = btn || ui.trigger; lastHtml = '';
+    /* v4: the Work finished pill opens the newest new answer in front (desktop); phone keeps its Work list */
+    if (!tab && v.unseen.length && !BB.phone() && BB.answerFront) { const id = v.unseen[0].id; markSeen([id]); BB.answerFront.open(id, btn); return; }
+    paint(true); showRow();
+    const t = panel().querySelector(ui.expanded && ui.tab === 'finished' ? '[aria-expanded=true][data-wexp]' : '[aria-selected=true]'); if (t) t.focus({ preventScroll: true });
   }
+  function showRow() { const p = panel(), row = ui.expanded && p.querySelector('[data-run="' + String(ui.expanded).replace(/["\\]/g, '') + '"]'), body = p.querySelector('.wbody'); if (row && body) body.scrollTop = row.offsetTop - body.offsetTop - 8; }
+  /* the floor's Finished note, the crew pill text and Work finished rows open the answer in front (v4) */
+  W.openReceipt = (id, btn) => { markSeen([id]); if (BB.answerFront && BB.answerFront.open(id, btn)) return; ui.expanded = id; openPanel(btn, 'finished'); };
+  /* newest finished team job (two or more parts) the owner has not opened yet; the floor shows one note for it */
+  W.latestTeamFinish = () => { if (!BB.S) return null; const v = view(); return v.unseen.find(f => f.partsTotal > 1 && ['done', 'partial'].includes(f.status)) || null; };
+  W.latestFinish = () => { if (!BB.S) return null; return view().fin[0] || null; };
   function closePanel(refocus) { if (!ui.open) return; ui.open = false; panel().hidden = true; paintBtns(view()); lastBtn = ''; paintBtns(view()); if (refocus && ui.trigger && document.contains(ui.trigger)) ui.trigger.focus(); }
   W.open = openPanel; W.close = closePanel;
 
   document.addEventListener('click', e => {
     const p = panel(), t = e.target;
     const b = t.closest && t.closest('.wbtn'); if (b) { e.preventDefault(); ui.open ? closePanel(true) : openPanel(b); return; }
-    if (!p.contains(t)) { if (ui.open) closePanel(false); return; }
+    if (!p.contains(t)) { if (t.closest && (t.closest('.fx.fnote') || t.closest('[data-crew-fin]'))) return; if (ui.open) closePanel(false); return; }
     let el;
     if (t.closest('[data-wclose]')) return closePanel(true);
     if ((el = t.closest('[data-wtab]'))) { ui.tab = el.dataset.wtab; paint(true); const n = p.querySelector('[aria-selected=true]'); if (n) n.focus(); return; }
@@ -156,6 +182,8 @@
     if ((el = t.closest('[data-wretry]'))) return W.retry(el.dataset.wretry);
     if ((el = t.closest('[data-wdismiss]'))) return W.dismissPending(el.dataset.wdismiss);
     if (t.closest('[data-wseen]')) return markSeen(null);
+    if ((el = t.closest('[data-wexp]')) && BB.answerFront) { const id = el.dataset.wexp; return W.openReceipt(id, el); }
+    if ((el = t.closest('[data-wexp]'))) { const id = el.dataset.wexp; ui.expanded = ui.expanded === id ? null : id; if (ui.expanded) markSeen([id]); paint(true); const b = p.querySelector('[data-wexp="' + id.replace(/["\\]/g, '') + '"]'); if (b) b.focus({ preventScroll: true }); if (ui.expanded) showRow(); return; }
     if ((el = t.closest('[data-wreceipt]'))) { const id = el.dataset.wreceipt; markSeen([id]); closePanel(false); return BB.go('#receipts/' + encodeURIComponent(id)); }
     if (t.closest('[data-wgo]')) { closePanel(false); }
   });
@@ -174,7 +202,12 @@
     const fresh = tr.filter(f => !ui.announced.has(f.id + ':' + f.finishedAtMs) && !(theAck().seen[f.id] >= f.finishedAtMs));
     fresh.forEach(f => ui.announced.add(f.id + ':' + f.finishedAtMs));
     if (!fresh.length) return;
-    BB.toast(fresh.length === 1 ? M.finishCopy(fresh[0]) : fresh.length + ' pieces of work finished. Open Work to see them.');
+    const one = fresh[0], tt = one.status === 'done' && BB.answerReceipt ? BB.answerReceipt.split(one).title : '';
+    /* v4 desktop: a team job the owner started finishing opens its answer in front (never replayed on first load: observe() only sees changes) */
+    const team = fresh.find(f => f.partsTotal > 1 && ['done', 'partial'].includes(f.status));
+    /* not marked seen: after the owner closes the card, the Finished note and the Work finished pill stay so they can reopen it */
+    if (team && !BB.phone() && BB.answerFront) { BB.answerFront.open(team.id, document.querySelector('.wbtn')); return; }
+    BB.toast(fresh.length === 1 ? (tt ? 'Finished: ' + (tt.length > 60 ? tt.slice(0, 60).replace(/\s+\S*$/, '') + '…' : tt) : M.finishCopy(one)) : fresh.length + ' pieces of work finished. Open Work to see them.');
     ui.pulse = Date.now(); document.querySelectorAll('.wbtn').forEach(b => { b.classList.add('pulse'); setTimeout(() => b.classList.remove('pulse'), 2400); });
   }
   BB.on(() => { observe(); paint(false); });

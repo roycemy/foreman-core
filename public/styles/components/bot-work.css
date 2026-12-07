@@ -5,8 +5,8 @@
 @keyframes work-bob{50%{transform:translateY(calc(var(--fig,46px)*.06))}}
 /* crate left on the desk while the job runs */
 .desk-crate{position:absolute;width:calc(var(--fig,46px)*.42);transform:translate(-50%,-100%);pointer-events:none}
-/* working indicator: one 5px ink dot over the head. Calm, no labels; label appears on hover via the existing .tip */
-.wdot{position:absolute;width:5px;height:5px;border-radius:50%;background:var(--a-ink);transform:translate(-50%,-100%);pointer-events:none;animation:bst-pulse 2.4s ease-in-out infinite;animation-delay:var(--wd,0s)}
+/* working indicator: one 6px vermilion dot over the head. Calm, no labels; label appears on hover via the existing .tip */
+#ov .wdot{position:absolute;width:6px;height:6px;border-radius:50%;background:var(--vermilion);transform:translate(-50%,-100%);pointer-events:none;animation:bst-pulse 2.4s ease-in-out infinite;animation-delay:var(--wd,0s)}
 @keyframes bst-pulse{0%,100%{opacity:1}50%{opacity:.35}}
 @media (prefers-reduced-motion:reduce){.ch.gather .avs,.wdot{animation:none}}
 .ch[data-idle=true] .figure .arm-t{animation:none!important}

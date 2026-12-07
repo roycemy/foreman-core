@@ -1,5 +1,15 @@
 /* phone home: chat with the team (Royce, Dec 1). Bubbles, bot characters, gentle motion. */
-#v-inbox .chatlog{padding:18px 14px calc(var(--h-tabs) + 84px);display:flex;flex-direction:column;gap:10px}
+#v-inbox .chatlog{padding:18px 14px 16px;display:flex;flex-direction:column;gap:10px}
+/* phone: the chat itself scrolls, and its visible area ends 16px above the ask bar (46px tall, 10px above the tab bar).
+   Mid-bubble text and Share therefore never show through under the bar. The ask bar's own look and position are unchanged. */
+@media (max-width:760px){
+  #v-inbox.on.page{display:flex;flex-direction:column;overflow:hidden;padding-bottom:0}
+  /* round 2: the phone chat ends 14px above the ask bar, with a 14px page-colored fade just above that edge, so a line that
+     reaches the edge fades out before the bar instead of being cut mid-glyph. At the end of the chat the 32px bottom padding
+     keeps the last line and the answer's chat box clear of the fade. */
+  #v-inbox .chatbody{flex:1 1 auto;min-height:0;overflow-y:auto;padding-bottom:32px;scroll-padding-bottom:32px;margin-bottom:calc(var(--h-tabs) + 10px + 46px + 14px)}
+  #v-inbox .chatbody.more-below{-webkit-mask-image:linear-gradient(#000 calc(100% - 14px),transparent);mask-image:linear-gradient(#000 calc(100% - 14px),transparent)}
+}
 #v-inbox .msg{display:flex;gap:8px;max-width:92%;align-self:flex-start}
 #v-inbox .msg.own{align-self:flex-end;flex-direction:column;align-items:flex-end;gap:2px;max-width:85%}
 #v-inbox .msg .bub{background:#fff;border:1px solid var(--line);border-radius:18px 18px 18px 4px;padding:10px 14px;font-size:15px;line-height:1.4;box-shadow:0 1px 2px rgba(18,18,18,.05)}

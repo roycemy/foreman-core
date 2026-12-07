@@ -106,9 +106,9 @@ body.app>main{position:fixed;inset:var(--h-top) 0 0 0}
 .gl svg{width:13px;height:13px}
 @keyframes bb-bob{0%,100%{translate:0 0}50%{translate:0 -1.5px}}
 /* room tooltip: ink, fades and rises 120ms */
-.tip{position:absolute;transform:translate(-50%,-100%);background:var(--ink);color:#fff;border-radius:var(--r-control);padding:8px 12px;font-size:13px;font-weight:500;box-shadow:var(--sh2);white-space:nowrap;pointer-events:none;opacity:0;translate:0 4px;transition:opacity var(--m-tip) var(--ease),translate var(--m-tip) var(--ease);z-index:3000}
+.tip{position:absolute;transform:translate(-50%,-100%);background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:var(--r-control);padding:8px 12px;font-size:13px;font-weight:500;box-shadow:var(--sh2);white-space:nowrap;pointer-events:none;opacity:0;translate:0 4px;transition:opacity var(--m-tip) var(--ease),translate var(--m-tip) var(--ease);z-index:3000}
 .tip.on{opacity:1;translate:0 0}
-.tip small{display:block;color:rgba(255,255,255,.62);font-weight:400;font-size:12px}
+.tip small{display:block;color:var(--stone);font-weight:400;font-size:12px}.tip b{display:block;font-weight:600}
 /* island (b): the white request card beside the tray */
 .isl-card{position:absolute;width:248px;background:var(--surface);border-radius:12px;box-shadow:var(--sh2);border:1px solid var(--line);padding:12px 14px;z-index:2500;opacity:0;transform:translateY(4px);transition:opacity var(--m-dot) var(--ease),transform var(--m-dot) var(--ease);pointer-events:none}
 .isl-card.on{opacity:1;transform:none;pointer-events:auto}
