@@ -1,8 +1,8 @@
 // Claim lease: a claimed job whose bot never starts must not sit "running" forever.
 // - claimTask stamps claimedAt, claimAttempts, and a fresh claimToken; a re-claim clears leaseBrokenAt.
-// - The lease sweep requeues a running job with no progress since claim, a quiet claimant, and no open
+// - The lease sweep requeues a running job with no progress since claim, no evidence since the claim, and no open
 //   work requests - once per expiry (CAS), waking the bot so its next poll re-claims it.
-// - Progress since claim, an alive claimant, or open work requests (email/browser/shell side effects)
+// - Progress or evidence since the claim, or open work requests (email/browser/shell side effects)
 //   each protect the job from the sweep.
 // - After CLAIM_ATTEMPT_MAX dead claims the job fails as "Needs attention" with one owner event.
 // - A requeued job cannot be completed by its old claimant (409 claim-first), and a stale claimToken
@@ -66,14 +66,24 @@ const events=async()=>(await f.r(['LRANGE','fm:events',0,199])).map(x=>JSON.pars
  assert.equal((await f.getJ('fm:task:t2')).status,'running','progress since claim is not orphaned');
  await f.completeTask(muse,'t2',{result:'done'});
 
- // 6. An alive claimant protects the job.
+ // 6. Liveness is progress or evidence, never presence. A claimant that only pings (the autoclaim case) does not keep its claim.
  await mkTask('t3','grok');
  await f.claimTask(grok,'t3');
- t=await f.getJ('fm:task:t3');t.claimedAt=ago(5);t.startedAt=ago(5);t.progressAt=t.startedAt;await f.setJ('fm:task:t3',t);
+ t=await f.getJ('fm:task:t3');t.claimedAt=ago(5);t.startedAt=ago(5);t.progressAt=t.startedAt;t.claimedBy='autoclaimer';await f.setJ('fm:task:t3',t);
  await f.r(['SET','fm:seen:grok',ago(1)]);
  await f.leaseRequeueOrphanedTasks();
- assert.equal((await f.getJ('fm:task:t3')).status,'running','live claimant is not orphaned');
- await f.completeTask(grok,'t3',{result:'done'});
+ assert.equal((await f.getJ('fm:task:t3')).status,'queued','a presence ping after the claim does not protect it');
+ // evidence since the claim does protect it
+ await f.claimTask(grok,'t3');
+ t=await f.getJ('fm:task:t3');t.claimedAt=ago(5);t.startedAt=ago(5);t.progressAt=t.startedAt;t.evidenceAt=ago(1);await f.setJ('fm:task:t3',t);
+ await f.r(['SET','fm:seen:grok',ago(6)]);
+ await f.leaseRequeueOrphanedTasks();
+ assert.equal((await f.getJ('fm:task:t3')).status,'running','evidence since the claim is liveness');
+ // evidence older than the claim does not
+ t=await f.getJ('fm:task:t3');t.evidenceAt=ago(9);await f.setJ('fm:task:t3',t);
+ await f.leaseRequeueOrphanedTasks();
+ assert.equal((await f.getJ('fm:task:t3')).status,'queued','evidence from before the claim is not liveness');
+ await f.claimTask(grok,'t3');await f.completeTask(grok,'t3',{result:'done'});
 
  // 7. Open work requests (side effects) protect the job.
  await mkTask('t4','muse');

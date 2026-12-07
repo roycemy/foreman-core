@@ -990,6 +990,15 @@ async function expireStalledTasks(){await pilotSettleAll();const stale=(await li
  for(const t0 of stale){await withJobLock(t0.id,async()=>{const key='fm:task:'+t0.id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t||t.status!=='running')return;if(Date.parse(now())-Date.parse(t.progressAt||t.startedAt||t.createdAt||0)<=STALL_MS)return;
   // A trial job waiting on the owner is not stalled: its pending, unexpired handoff request is the wait. No heartbeat is invented.
   if(t.pilot&&t.pilot.role==='source'){const qid=await r(['GET','fm:pilotreq:'+t.id]),q=qid&&await getJ('fm:req:'+qid);if(q&&(q.status==='approved'||(q.status==='pending'&&Date.parse(q.expiresAt)>Date.now())))return;}
+  // Liveness is progress or evidence, never a presence ping. A stalled job requeues while claim attempts remain; only the last attempt fails it.
+  // A job with an open work request (email, browser, shell) may have side effects and is never retried: it fails as before.
+  {const attempts=t.claimAttempts||1;
+   if(!t.pilot&&attempts<CLAIM_ATTEMPT_MAX&&!await r(['SCARD','fm:taskreqs:'+t.id])){
+    const rq={...t,status:'queued',leaseBrokenAt:now()};delete rq.startedAt;delete rq.progressAt;delete rq.claimedAt;delete rq.claimToken;
+    await closeJobGrant(rq,'Claim stalled; action grant closed');
+    if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(rq)])!==1)return;changed=true;
+    await event(null,'reclaimed','Requeued "'+rq.title+'": no progress for 30 minutes. Attempt '+(attempts+1)+' of '+CLAIM_ATTEMPT_MAX+'.',{kind:'WAITING',taskId:rq.id});
+    if(rq.assignee)await maybeWakeBot(rq.assignee,{sourceId:rq.id});return;}}
   const next={...t,status:'failed',result:'Auto-stopped: no progress for 30 minutes',finishedAt:now(),autoStopped:true};
   await closeJobGrant(next,'Job auto-stopped after 30 minutes without progress; action grant expired');
   if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
@@ -1010,8 +1019,8 @@ async function leaseRequeueOrphanedTasks(){const stale=(await listTasks()).filte
   if(Date.parse(now())-Date.parse(t.claimedAt)<=CLAIM_LEASE_MS)return;
   // Progress since the claim means real work happened: the stall rule owns this job, not the lease.
   if(Date.parse(t.progressAt||t.startedAt||t.claimedAt)>Date.parse(t.claimedAt))return;
-  // The claimant checked in after the claim: it is alive and in its beat window. Not orphaned.
-  if(t.assignee){const seen=await r(['GET','fm:seen:'+t.assignee]);if(seen&&Date.parse(seen)>Date.parse(t.claimedAt))return;}
+  // Evidence submitted since the claim is liveness too. A presence ping is not: a bot that only checks in never keeps a claim alive.
+  if(t.evidenceAt&&Date.parse(t.evidenceAt)>Date.parse(t.claimedAt))return;
   // Open work requests (email, browser, shell) can have side effects: never auto-requeue these.
   if(await r(['SCARD','fm:taskreqs:'+t.id]))return;
   const attempts=t.claimAttempts||1;
