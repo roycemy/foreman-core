@@ -11,7 +11,7 @@ const ago=m=>new Date(Date.now()-m*60000).toISOString();
  const out=await f.createTaskParts({title:'Research then write',parts:[{title:'Research Zapier pricing',assignee:'g'},{title:'Write the summary',assignee:'m'}]});
  const [p1]=out.body.parts,parent=out.body.task;
  await f.claimTask(await f.getJ('fm:agent:g'),p1.id);
- const raw=await f.getJ('fm:task:'+p1.id);raw.claimedAt=ago(12);raw.startedAt=ago(12);raw.progressAt=ago(12);await f.setJ('fm:task:'+p1.id,raw);
+ const raw=await f.getJ('fm:task:'+p1.id);raw.claimedAt=ago(20);raw.startedAt=ago(20);raw.progressAt=ago(12);raw.progressNote='worked, then went quiet';await f.setJ('fm:task:'+p1.id,raw);
  S=await f.fullState();t=S.tasks.find(x=>x.id===p1.id);
  assert.equal(t.stuck,true,'running part with no progress for 12 min is stuck');assert(t.stuckMin>=11);
  assert.equal(S.tasks.find(x=>x.id===parent.id).stuck,true,'the plan around a stuck part is stuck');
