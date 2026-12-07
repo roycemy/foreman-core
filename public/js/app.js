@@ -185,7 +185,7 @@
     const sum = BB.teamSummary();
     const fin = BB.finishedToday();
     const finLine = fin.done > 0 ? `Your team finished ${fin.done} ${fin.done === 1 ? 'job' : 'jobs'} today.${fin.bad > 0 ? ` ${fin.bad} didn't finish.` : ''}` : (fin.bad > 0 ? `${fin.bad} ${fin.bad === 1 ? 'job' : 'jobs'} didn't finish today.` : '');
-    crew.innerHTML = `<span class="stack">${as.slice(0, 5).map((a, i) => BB.av(a, '', BB.glyph(a, -(i * .37)))).join('')}</span>` + (finLine ? `<p><b>${esc(finLine)}</b></p>` : `<p><b>${esc(sum.count)}</b> · ${esc(sum.parts.join(' · '))}</p>`);
+    crew.innerHTML = `<span class="stack">${as.slice(0, 5).map((a, i) => BB.av(a, '', BB.glyph(a, -(i * .37)))).join('')}</span>` + (finLine ? `<p data-crew-fin><b>${esc(finLine)}</b></p>` : `<p><b>${esc(sum.count)}</b> · ${esc(sum.parts.join(' · '))}</p>`);
     crew.setAttribute('aria-label', sum.text + '. Open crew');
     if (roster.classList.contains('on')) paintRoster();
   }
@@ -195,7 +195,11 @@
     roster.querySelectorAll('[data-bot]').forEach(b => b.onclick = () => { setRoster(false); BB.openInspector && BB.openInspector(b.dataset.bot); });
   }
   function setRoster(on) { roster.classList.toggle('on', on); crew.setAttribute('aria-expanded', on); if (on) paintRoster(); }
-  crew.onclick = e => { e.stopPropagation(); setRoster(!roster.classList.contains('on')); };
+  crew.onclick = e => { e.stopPropagation();
+    /* "Your team finished N" opens Work with the newest finished receipt expanded; the avatar stack still opens the crew */
+    const f = e.target.closest('[data-crew-fin]') && BB.work && BB.work.latestFinish && BB.work.latestFinish();
+    if (f) { setRoster(false); return BB.work.openReceipt(f.id, crew); }
+    setRoster(!roster.classList.contains('on')); };
   document.addEventListener('click', e => { if (!e.target.closest('#roster,#crew')) setRoster(false); });
   /* round M: jobs finished today, counted as runs by honest status (a plan is one job; only fully done counts as finished; partial, failed and stopped count separately) */
   BB.finishedToday = () => { const d0 = new Date(); d0.setHours(0, 0, 0, 0); return window.BBWork ? BBWork.finishCount(BB.tasks(), d0.getTime()) : { done: BB.tasks().filter(t => t.status === 'done' && !t.synthetic && Date.parse(t.finishedAt) >= d0.getTime()).length, bad: 0 }; };
