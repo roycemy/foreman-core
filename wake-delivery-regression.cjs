@@ -5,7 +5,7 @@
 // Offline, in-memory store (which ignores TTLs, so the throttle's expiry is simulated by deleting its key), outbound calls stubbed.
 const fs=require('fs'),vm=require('vm'),path=require('path'),assert=require('assert'),crypto=require('crypto');
 const API=path.join(__dirname,'api/index.js'),src=fs.readFileSync(API,'utf8')+'\nmodule.exports.t={r,setJ,getJ,sha,als,createAgent,enc,dec};';
-const out=[],logs=[];const env={RESEND_API_KEY:'re_synthetic',WAKE_EMAIL_FROM:'Alter <wake@mail.example>',ALTER_EMAIL_ALLOWED_TO:'custom-bot@example.com,muse-inbox@example.com,instinct-inbox@example.com'};
+const out=[],logs=[];const env={ALTER_EVIDENCE_RULE:'off',RESEND_API_KEY:'re_synthetic',WAKE_EMAIL_FROM:'Alter <wake@mail.example>',ALTER_EMAIL_ALLOWED_TO:'custom-bot@example.com,muse-inbox@example.com,instinct-inbox@example.com'};
 const ctx={require:require('module').createRequire(API),module:{exports:{}},process:{env},global:{},console:{log:(...a)=>logs.push(a.join(' ')),warn:(...a)=>logs.push(a.join(' ')),error:(...a)=>logs.push(a.join(' '))},
  fetch:async(u,o)=>{out.push({u:String(u),o});return {ok:true,status:202,json:async()=>({id:'x'})};},setTimeout,clearTimeout,URL,AbortSignal,Buffer};
 vm.runInNewContext(src,ctx);const h=ctx.module.exports,f=h.t,mem=ctx.global.__mem;const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
