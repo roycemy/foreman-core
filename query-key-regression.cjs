@@ -51,7 +51,20 @@ const ago=m=>new Date(Date.now()-m*60000).toISOString();
  const fl=await http('POST','/api/gateway/tasks/task_q2/complete',{bearer:k,body:{status:'failed',result:'No'}});assert.equal(fl.code,200,JSON.stringify(fl.j));
  // 10. Rotation revokes the ?key= like any key.
  await http('POST','/api/agents/'+id+'/gateway-key',{cookie:'ck'});assert.equal((await http('GET',Q('/api/gateway/presence'))).code,401,'a rotated key stops working');
+ // 10b. URL OR brief term; replay; echo; off-switch is test-only.
+ await http('POST','/api/agents/'+id+'/gateway-key',{cookie:'ck'}).then(async x=>{const k2=x.j.key;
+  await mk('task_q3','Summarize the vendor pricing','Compare vendors.');await http('GET','/api/gateway/tasks/next',{bearer:k2});
+  const u=await http('POST','/api/gateway/tasks/task_q3/complete',{bearer:k2,body:{result:'Sources checked: https://example.com/page and others.'}});assert.equal(u.code,200,JSON.stringify(u.j));assert.equal(u.j.evidenceRule,'applied:min20chars+(url|briefterm)');
+  const rp=await http('POST','/api/gateway/tasks/task_q3/complete',{bearer:k2,body:{result:'A different second result that must not overwrite anything.'}});assert.equal(rp.code,200);assert.equal(rp.j.already_completed,true);
+  const t3=await f.als.run({ws},()=>f.getJ('fm:task:task_q3'));assert(/example\.com/.test(t3.result),'replay did not overwrite');
+  await mk('task_q4','Summarize the vendor pricing','Compare vendors.');await http('GET','/api/gateway/tasks/next',{bearer:k2});
+  const s4=await http('POST','/api/gateway/tasks/task_q4/complete',{bearer:k2,body:{result:'The weather today is sunny with a light breeze.'}});assert.equal(s4.code,400,'no url and no brief term: refused');
+  ctx.process.env.ALTER_EVIDENCE_RULE='off';
+  const o4=await http('POST','/api/gateway/tasks/task_q4/complete',{bearer:k2,body:{result:'The weather today is sunny with a light breeze.'}});assert.equal(o4.code,200);assert.equal(o4.j.evidenceRule,'off:test-only');
+  await mk('task_q5','Summarize the vendor pricing','Compare vendors.');await http('GET','/api/gateway/tasks/next',{bearer:k2});ctx.process.env.VERCEL_ENV='production';
+  assert.equal((await http('POST','/api/gateway/tasks/task_q5/complete',{bearer:k2,body:{result:'The weather today is sunny with a light breeze.'}})).code,400,'off is ignored on production');
+  delete ctx.process.env.VERCEL_ENV;delete ctx.process.env.ALTER_EVIDENCE_RULE;});
  // 11. Static: the evidence rule has an operator off-switch, default on.
- const api=fs.readFileSync(API,'utf8');assert(api.includes("process.env.ALTER_EVIDENCE_RULE !== 'off'"));
+ const api=fs.readFileSync(API,'utf8');assert(api.includes("process.env.ALTER_EVIDENCE_RULE === 'off' && process.env.VERCEL_ENV !== 'production'"));
  console.log('PASS query key: cookieless presence/read/claim/evidence/complete over GET, same lease on double claim, bare URL claims nothing, scope limited, thin results rejected, key never stored, rotation revokes');
 })().catch(e=>{console.error(e);process.exit(1)});
