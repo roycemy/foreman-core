@@ -990,6 +990,15 @@ async function expireStalledTasks(){await pilotSettleAll();const stale=(await li
  for(const t0 of stale){await withJobLock(t0.id,async()=>{const key='fm:task:'+t0.id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t||t.status!=='running')return;if(Date.parse(now())-Date.parse(t.progressAt||t.startedAt||t.createdAt||0)<=STALL_MS)return;
   // A trial job waiting on the owner is not stalled: its pending, unexpired handoff request is the wait. No heartbeat is invented.
   if(t.pilot&&t.pilot.role==='source'){const qid=await r(['GET','fm:pilotreq:'+t.id]),q=qid&&await getJ('fm:req:'+qid);if(q&&(q.status==='approved'||(q.status==='pending'&&Date.parse(q.expiresAt)>Date.now())))return;}
+  // Liveness is progress or evidence, never a presence ping. A stalled job requeues while claim attempts remain; only the last attempt fails it.
+  // A job with an open work request (email, browser, shell) may have side effects and is never retried: it fails as before.
+  {const attempts=t.claimAttempts||1;
+   if(!t.pilot&&attempts<CLAIM_ATTEMPT_MAX&&!await r(['SCARD','fm:taskreqs:'+t.id])){
+    const rq={...t,status:'queued',leaseBrokenAt:now()};delete rq.startedAt;delete rq.progressAt;delete rq.claimedAt;delete rq.claimToken;
+    await closeJobGrant(rq,'Claim stalled; action grant closed');
+    if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(rq)])!==1)return;changed=true;
+    await event(null,'reclaimed','Requeued "'+rq.title+'": no progress for 30 minutes. Attempt '+(attempts+1)+' of '+CLAIM_ATTEMPT_MAX+'.',{kind:'WAITING',taskId:rq.id});
+    if(rq.assignee)await maybeWakeBot(rq.assignee,{sourceId:rq.id});return;}}
   const next={...t,status:'failed',result:'Auto-stopped: no progress for 30 minutes',finishedAt:now(),autoStopped:true};
   await closeJobGrant(next,'Job auto-stopped after 30 minutes without progress; action grant expired');
   if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
@@ -1010,8 +1019,8 @@ async function leaseRequeueOrphanedTasks(){const stale=(await listTasks()).filte
   if(Date.parse(now())-Date.parse(t.claimedAt)<=CLAIM_LEASE_MS)return;
   // Progress since the claim means real work happened: the stall rule owns this job, not the lease.
   if(Date.parse(t.progressAt||t.startedAt||t.claimedAt)>Date.parse(t.claimedAt))return;
-  // The claimant checked in after the claim: it is alive and in its beat window. Not orphaned.
-  if(t.assignee){const seen=await r(['GET','fm:seen:'+t.assignee]);if(seen&&Date.parse(seen)>Date.parse(t.claimedAt))return;}
+  // Evidence submitted since the claim is liveness too. A presence ping is not: a bot that only checks in never keeps a claim alive.
+  if(t.evidenceAt&&Date.parse(t.evidenceAt)>Date.parse(t.claimedAt))return;
   // Open work requests (email, browser, shell) can have side effects: never auto-requeue these.
   if(await r(['SCARD','fm:taskreqs:'+t.id]))return;
   const attempts=t.claimAttempts||1;
@@ -1509,6 +1518,29 @@ async function claimTask(agent, taskId) { if(agent.status!=='active'||agent.paus
   if (taskId) { const cand = await getJ('fm:task:' + taskId); t = (cand && !cand.orchestration && cand.status === 'queued' && (cand.assignee === agent.id || !cand.assignee)) ? cand : null; } // targeted claim: exact job only, never falls through to the oldest eligible job
   else { const ts = (await listTasks()).filter(t => !t.orchestration && t.status === 'queued' && (t.assignee === agent.id || !t.assignee)).reverse(); t = ts[0]; } if (!t) return null;
   const key='fm:task:'+t.id,raw=await r(['GET',key]),live=raw&&JSON.parse(raw);if(!live||live.status!=='queued'||(live.assignee&&live.assignee!==agent.id))return null;t.status = 'running'; t.assignee = agent.id; t.startedAt = now(); t.progressAt = t.startedAt; t.claimedAt = t.startedAt; t.claimAttempts = (t.claimAttempts || 0) + 1; t.claimToken = crypto.randomBytes(8).toString('hex'); delete t.leaseBrokenAt; delete t.needsAttention;if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(t)])!==1)return null; await event(agent.id, 'task_started', 'Started: ' + t.title, { kind: 'TASK_STARTED', taskId: t.id }); return t; }
+/* A finished job must carry a real result: not empty, long enough to be one, and sharing at least one word with what was asked. A failed job is exempt. */
+const MIN_RESULT_CHARS=20,BRIEF_STOP=new Set(['that','this','with','from','have','will','your','them','then','into','about','please','make','give','send','what','when','which','would','could','should','there','their','also','just','some','done','job','task']);
+function briefTerms(t){const m=String((t.title||'')+' '+(t.brief||'')).toLowerCase().match(/[a-z0-9]{4,}/g)||[];return [...new Set(m.filter(w=>!BRIEF_STOP.has(w)))].slice(0,60);}
+function resultProblem(t,result){const x=String(result==null?'':result).trim();if(!x)return 'The result is empty. Submit what you found or produced.';if(x.length<MIN_RESULT_CHARS)return 'The result is too short to be an answer ('+x.length+' of at least '+MIN_RESULT_CHARS+' characters).';const terms=briefTerms(t),lx=x.toLowerCase();if(terms.length&&!terms.some(w=>lx.includes(w)))return 'The result does not mention anything from the job. Answer the job that was asked.';return null;}
+async function submitEvidence(agent,id,p){return withJobLock(id,async()=>{
+ if(agent.status!=='active'||await r(['GET','fm:kill']))return {status:403,body:{status:'blocked',reason:'Worker unavailable or workspace paused'}};
+ const key='fm:task:'+id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t||t.orchestration||t.assignee!==agent.id)return {status:404,body:{error:'task not found'}};
+ if(t.status!=='running')return {status:409,body:{error:'not_running',reason:'Claim the job before submitting evidence'}};
+ if(p.claimToken&&t.claimToken&&String(p.claimToken)!==t.claimToken)return {status:409,body:{error:'stale_claim_token',reason:'This job was reclaimed. Claim it again.'}};
+ const text=String(p.text!=null?p.text:(p.result!=null?p.result:'')).trim().slice(0,4000);
+ if(text.length<MIN_RESULT_CHARS)return {status:400,body:{error:'evidence_required',reason:text?'Evidence is too short ('+text.length+' of at least '+MIN_RESULT_CHARS+' characters).':'Evidence is empty. Submit what you found or produced.'}};
+ const at=now(),next={...t,evidence:[...(t.evidence||[]).slice(-9),{at,text:text.slice(0,1500)}],evidenceAt:at,progressAt:at};
+ if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return {status:409,body:{error:'Task changed. Read it again'}};
+ await touchAgent(agent);await event(agent.id,'tool_used','Evidence submitted: '+t.title,{kind:'TOOL_USED',taskId:id});
+ const complete=p.complete===true||p.complete==='1'||p.complete==='true';
+ if(complete){const out=await completeTaskUnlocked(agent,id,{result:text,claimToken:p.claimToken});return out.status===200?{status:200,body:{...out.body,evidence:'recorded',completed:true}}:{status:out.status,body:{...out.body,evidence:'recorded',completed:false}};}
+ return {status:200,body:{status:'ok',evidence:'recorded',evidenceAt:at,count:next.evidence.length}};});}
+/* Read-only: which bots could take this job and the raw facts about each. No scoring here; the owner or a later router decides. */
+async function taskCandidates(agent,id){const t=await getJ('fm:task:'+id);if(!t||(t.assignee!==agent.id&&t.createdBy!==agent.id))return {status:404,body:{error:'task not found'}};
+ const cat=t.category||categorizeAll(String(t.title||'')+' '+String(t.brief||''))[0]?.category||null,agents=(await listAgents()).filter(a=>a.status==='active'&&!a.harness&&!a.hosted&&!a.paused),tasks=await listTasks(),profs=await capabilityProfiles();
+ const out=agents.map(a=>{const cap=cat?((profs.find(b=>b.id===a.id)||{}).capabilities||{})[cat]||null:null,mine=tasks.filter(x=>x.assignee===a.id),ev=mine.map(x=>Date.parse(x.evidenceAt||0)||0).reduce((m,v)=>Math.max(m,v),0);
+  return {id:a.id,name:a.name,holder:t.assignee===a.id,awake:botAwake(a),lastSeen:a.lastSeen||null,load:mine.filter(x=>['running','queued'].includes(x.status)).length,lastEvidenceAt:ev?new Date(ev).toISOString():null,declaredStrength:cat?effStrengths(a).includes(cat):false,scored:cap?{completed:cap.completed,failed:cap.failed,samples:cap.samples,successRate:cap.successRate}:null};});
+ return {status:200,body:{taskId:t.id,status:t.status,category:cat,claimAttempts:t.claimAttempts||0,candidates:out,basis:'Raw facts only. Nothing here is scored or ordered.'}};}
 async function completeTask(agent,id,body){return withJobLock(id,()=>completeTaskUnlocked(agent,id,body));}
 async function completeTaskUnlocked(agent, id, body) { const raw=await r(['GET','fm:task:'+id]),t=raw&&JSON.parse(raw); if (!t || t.orchestration || t.assignee !== agent.id) return { status: 404, body: { error: 'task not found' } };
   if(body.claimToken&&t.claimToken&&String(body.claimToken)!==t.claimToken)return {status:409,body:{error:'stale_claim_token',reason:'This job was reclaimed after an inactive claim. Claim it again, then complete that claim.'}};
@@ -1517,6 +1549,7 @@ async function completeTaskUnlocked(agent, id, body) { const raw=await r(['GET',
   if (agent.status !== 'active') return { status: 403, body: { error: 'bot_not_active', reason: 'A revoked or inactive bot cannot complete a job' } };
   if (t.pilot && t.status !== 'running') return { status: 409, body: { error: 'Claim the trial job before completing it' } };
   const failed = body.status === 'failed';
+  if (!failed && !t.pilot && body.runByAlter !== true && process.env.ALTER_EVIDENCE_RULE !== 'off') { const prob = resultProblem(t, body.result); if (prob) return { status: 400, body: { error: 'evidence_required', reason: prob } }; }
   // Waiting for the owner, or an outcome Alter has not confirmed, is not done. The bot may still report failed (which voids pending requests).
   if (!failed) { const ids = await r(['SMEMBERS', 'fm:taskreqs:' + id]); const open = ids.length ? (await r(['MGET', ...ids.map(x => 'fm:req:' + x)])).filter(Boolean).map(x => JSON.parse(x)).filter(x => ['pending', 'approved', 'reconciling', 'recovering', 'outcome_unknown'].includes(x.status)) : []; if (open.length) return { status: 409, body: { error: 'proposal_unresolved', reason: 'A proposal on this job has no final outcome yet', requests: open.map(x => ({ id: x.id, status: x.status })) } }; } t.status = failed ? 'failed' : 'done'; t.result = String(body.result || '').slice(0, 4000); t.finishedAt = now(); if(body&&body.runByAlter===true)t.runByAlter=true; /* hosted worker self-labels: rendered as Run by Alter on <bot>'s account */
   {const c=reportedCost(body);if(c!=null){t.modelCostUsd=Math.round((Number(t.modelCostUsd||0)+c)*1e6)/1e6;t.modelCostSource=t.modelCostSource==='provider'?'provider+bot':'bot';}} await closeJobGrant(t,'Job finished; action grant expired'); if(await r(['EVAL',AGENT_CAS,1,'fm:task:'+id,raw,JSON.stringify(t)])!==1)return {status:409,body:{error:'Task changed. Read it again'}};
@@ -1817,15 +1850,27 @@ async function runAndReceipt(agent, action, params, reqId, approvedBy, taskId, e
   }
 }
 
-async function resolveAgent(req) {
-  const key = (req.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim(); if (!key) return null;
-  const oauth=await getJ('gl:oauth:token:'+sha(key));if(oauth){if(!oauth.grantId){await als.run({ws:oauth.ws},()=>setJ('fm:oauth:legacy:'+oauth.agentId,{seenAt:now(),epoch:oauth.epoch||0}));CACHES.delete(oauth.ws);}if(oauth.expires<Date.now())return null;if(oauth.grantId){const grant=await getJ('gl:oauth:grant:'+oauth.grantId);if(!grant||grant.revoked)return null;await als.run({ws:oauth.ws},()=>r(['SADD','fm:oauth:grants:'+oauth.agentId,oauth.grantId]));}const agent=await als.run({ws:oauth.ws},()=>getJ('fm:agent:'+oauth.agentId));return agent&&agent.status==='active'&&((oauth.epoch||0)===(agent.oauthEpoch||0))?{ws:oauth.ws,agent}:null;}
-  const w = await r(['GET', 'gl:key:' + sha(key)]);
-  if (w) { const agent = await als.run({ ws: w }, () => authAgent(req)); return agent ? { ws: w, agent, apiKey: true } : null; }
-  const agent = await als.run({ ws: 'legacy' }, () => authAgent(req)); return agent ? { ws: 'legacy', agent, apiKey: true } : null;
+/* ?key= fallback for callers that can only fetch URLs (no headers, no cookies). Deliberately narrow: GET only, a gateway key (fmk_ + 40 hex) only,
+   and only on the four paths below. Never accepted for OAuth tokens, POST, or any other route. Query strings can appear in server and CDN logs, so the
+   key is revocable (owner rotation or re-pair replaces it) and these responses are no-store with no referrer. */
+const QUERY_KEY_PATHS=[/^\/gateway\/presence$/,/^\/gateway\/tasks\/next$/,/^\/gateway\/tasks\/\w+$/,/^\/gateway\/tasks\/\w+\/evidence$/];
+function queryKeyFrom(req){
+  if(req.method!=='GET')return '';
+  try{const u=new URL(req.url||'/','https://local.invalid'),p=u.pathname.replace(/^\/api/,'').replace(/\/$/,'')||'/';
+   if(!QUERY_KEY_PATHS.some(re=>re.test(p)))return '';
+   const k=String(u.searchParams.get('key')||'').trim();return /^fmk_[a-f0-9]{40}$/.test(k)?k:'';}catch{return '';}
 }
-async function authAgent(req) {
-  const h = req.headers['authorization'] || ''; const key = h.replace(/^Bearer\s+/i, '').trim(); if (!key) return null;
+async function resolveAgent(req) {
+  let key = (req.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim(), viaQuery = false;
+  if (!key) { key = queryKeyFrom(req); viaQuery = !!key; }
+  if (!key) return null;
+  const oauth=viaQuery?null:await getJ('gl:oauth:token:'+sha(key));if(oauth){if(!oauth.grantId){await als.run({ws:oauth.ws},()=>setJ('fm:oauth:legacy:'+oauth.agentId,{seenAt:now(),epoch:oauth.epoch||0}));CACHES.delete(oauth.ws);}if(oauth.expires<Date.now())return null;if(oauth.grantId){const grant=await getJ('gl:oauth:grant:'+oauth.grantId);if(!grant||grant.revoked)return null;await als.run({ws:oauth.ws},()=>r(['SADD','fm:oauth:grants:'+oauth.agentId,oauth.grantId]));}const agent=await als.run({ws:oauth.ws},()=>getJ('fm:agent:'+oauth.agentId));return agent&&agent.status==='active'&&((oauth.epoch||0)===(agent.oauthEpoch||0))?{ws:oauth.ws,agent}:null;}
+  const w = await r(['GET', 'gl:key:' + sha(key)]);
+  if (w) { const agent = await als.run({ ws: w }, () => authAgent(req, key)); return agent ? { ws: w, agent, apiKey: true, viaQuery } : null; }
+  const agent = await als.run({ ws: 'legacy' }, () => authAgent(req, key)); return agent ? { ws: 'legacy', agent, apiKey: true, viaQuery } : null;
+}
+async function authAgent(req, keyOverride) {
+  const h = req.headers['authorization'] || ''; const key = keyOverride || h.replace(/^Bearer\s+/i, '').trim(); if (!key) return null;
   const id = await r(['GET', 'fm:key:' + sha(key)]); if (!id) return null;
   const current=await r(['GET','fm:gatewayKeyHash:'+id]);if(current&&current!==sha(key))return null;return getJ('fm:agent:' + id);
 }
@@ -2721,7 +2766,7 @@ if(path==='/authorization/demo'&&req.method==='GET'){res.setHeader('Cache-Contro
       const ra = await resolveAgent(req);
       if(!ra&&path==='/mcp')res.setHeader('WWW-Authenticate','Bearer resource_metadata="'+originFor(req)+'/.well-known/oauth-protected-resource/api/mcp"');
       if (!ra) return path === '/mcp' ? res.status(401).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unknown or invalid agent key' } }) : res.status(401).json({ status: 'unauthorized', reason: 'Unknown or invalid agent key' });
-      req.gatewayKeyAuth=!!ra.apiKey;
+      req.gatewayKeyAuth=!!ra.apiKey;req.keyViaQuery=!!ra.viaQuery;if(req.keyViaQuery){res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');}
       return await als.run({ ws: ra.ws }, () => routes(req, res, path, body, ra.agent));
     }
     const sess = await getSession(req);
@@ -2791,8 +2836,8 @@ async function routes(req, res, path, body, agentPre) {
       if(path==='/gateway/me'&&req.method==='GET'){if(agent.status!=='active'||await r(['GET','fm:kill']))return res.status(403).json({status:'blocked',reason:'Worker revoked or workspace paused'});res.setHeader('Cache-Control','no-store');return res.json({agent:{id:agent.id,name:agent.name,status:agent.status}});}
       // Evidence, kept apart: any authenticated gateway call proves the key works right now (fm:gatewayCall). Only a poll (presence or
       // tasks/next) is evidence that a worker is checking in (fm:gatewayPoll). Neither proves an always-on worker.
-      if(req.gatewayKeyAuth&&agent.status==='active'&&!await r(['GET','fm:kill'])){await r(['SET','fm:gatewayCall:'+agent.id,now()]);const _pollPath=(path==='/gateway/presence'&&req.method==='POST')||(path==='/gateway/tasks/next'&&req.method==='GET')||(path==='/gateway/queue-probe'&&req.method==='GET');if(_pollPath)await r(['SET','fm:gatewayPoll:'+agent.id,now()]);else{const _gs=await getJ('fm:gatewaySeen:'+agent.id);if(!_gs||_gs.epoch!==(agent.oauthEpoch||0)){await setJ('fm:gatewaySeen:'+agent.id,{seenAt:now(),epoch:agent.oauthEpoch||0});bust();}}}
-      if(req.gatewayKeyAuth&&agent.status==='active'&&!await r(['GET','fm:kill'])&&((path==='/gateway/presence'&&req.method==='POST')||(path==='/gateway/tasks/next'&&req.method==='GET')||(path==='/gateway/queue-probe'&&req.method==='GET'))){const prior=await getJ('fm:gatewaySeen:'+agent.id);if(!prior||prior.epoch!==(agent.oauthEpoch||0))await setJ('fm:gatewaySeen:'+agent.id,{seenAt:now(),epoch:agent.oauthEpoch||0});if(path!=='/gateway/presence')await touchAgent(agent);const _ah=(req.headers['authorization']||'').replace(/^Bearer\s+/i,'').trim(),_rh=_ah?await r(['GET','gl:pairReplayKey:'+sha(_ah)]):await r(['GET','gl:pairReplayAgent:'+agent.id]);if(_rh){const _rp=await getJ('gl:pairReplay:'+_rh);await r(['DEL','gl:pairReplayKey:'+((_rp&&_rp.keyHash)||'')]);await r(['DEL','gl:pairReplayAgent:'+agent.id]);await r(['DEL','gl:pairReplay:'+_rh]);}if(!prior||prior.epoch!==(agent.oauthEpoch||0))await event(agent.id,'interaction','HTTP gateway connected',{kind:'INTERACTION',source:'gateway',presenceOnly:true});}const _ps=pollSecFrom(req,body);if(_ps)await notePollCadence(agent,_ps);const _wt=wakeTargetFrom(body);if(_wt)await noteWakeTarget(agent,_wt);await noteWakeNonce(agent,body);
+      if(req.gatewayKeyAuth&&agent.status==='active'&&!await r(['GET','fm:kill'])){await r(['SET','fm:gatewayCall:'+agent.id,now()]);const _pollPath=(path==='/gateway/presence'&&(req.method==='POST'||req.method==='GET'))||(path==='/gateway/tasks/next'&&req.method==='GET')||(path==='/gateway/queue-probe'&&req.method==='GET');if(_pollPath)await r(['SET','fm:gatewayPoll:'+agent.id,now()]);else{const _gs=await getJ('fm:gatewaySeen:'+agent.id);if(!_gs||_gs.epoch!==(agent.oauthEpoch||0)){await setJ('fm:gatewaySeen:'+agent.id,{seenAt:now(),epoch:agent.oauthEpoch||0});bust();}}}
+      if(req.gatewayKeyAuth&&agent.status==='active'&&!await r(['GET','fm:kill'])&&((path==='/gateway/presence'&&(req.method==='POST'||req.method==='GET'))||(path==='/gateway/tasks/next'&&req.method==='GET')||(path==='/gateway/queue-probe'&&req.method==='GET'))){const prior=await getJ('fm:gatewaySeen:'+agent.id);if(!prior||prior.epoch!==(agent.oauthEpoch||0))await setJ('fm:gatewaySeen:'+agent.id,{seenAt:now(),epoch:agent.oauthEpoch||0});if(path!=='/gateway/presence')await touchAgent(agent);const _ah=(req.headers['authorization']||'').replace(/^Bearer\s+/i,'').trim(),_rh=_ah?await r(['GET','gl:pairReplayKey:'+sha(_ah)]):await r(['GET','gl:pairReplayAgent:'+agent.id]);if(_rh){const _rp=await getJ('gl:pairReplay:'+_rh);await r(['DEL','gl:pairReplayKey:'+((_rp&&_rp.keyHash)||'')]);await r(['DEL','gl:pairReplayAgent:'+agent.id]);await r(['DEL','gl:pairReplay:'+_rh]);}if(!prior||prior.epoch!==(agent.oauthEpoch||0))await event(agent.id,'interaction','HTTP gateway connected',{kind:'INTERACTION',source:'gateway',presenceOnly:true});}const _ps=pollSecFrom(req,body);if(_ps)await notePollCadence(agent,_ps);const _wt=wakeTargetFrom(body);if(_wt)await noteWakeTarget(agent,_wt);await noteWakeNonce(agent,body);
       if(path==='/gateway/card-proposals'&&req.method==='POST')return send(await cardPropose(await getJ('fm:agent:'+agent.id),body));
       if(path==='/gateway/broker/requests'&&req.method==='POST')return send(await brokerRequest(agent,body));
       {const bm=path.match(/^\/gateway\/broker\/requests\/(broker_[a-f0-9]+)$/);if(bm&&req.method==='GET'){const q=await getJ('fm:broker:q:'+bm[1]);return q&&q.agentId===agent.id?res.json({request:brokerPublic(q)}):res.status(404).json({error:'not found'});}}
@@ -2800,8 +2845,10 @@ async function routes(req, res, path, body, agentPre) {
       {const sm=path.match(/^\/gateway\/spend-requests\/(spend_[a-f0-9]+)$/);if(sm&&req.method==='GET'){const q=await getJ('fm:spendRequest:'+sm[1]);return q&&q.agentId===agent.id?res.json({request:q}):res.status(404).json({error:'not found'});}}
       if (path === '/gateway/chat-task' && req.method === 'POST') return send(await chatTask(agent,body));
       if(path==='/gateway/owner-conversation'&&req.method==='POST')return send(await ownerConversation(agent,body,'gateway'));
-      if (path === '/gateway/presence' && req.method === 'POST') {if(agent.status!=='active'||await r(['GET','fm:kill']))return res.status(403).json({status:'blocked'});await runnerPresenceAccepted(agent);return res.json({status:'ok'});}
+      if (path === '/gateway/presence' && (req.method === 'POST' || req.method === 'GET')) {if(agent.status!=='active'||await r(['GET','fm:kill']))return res.status(403).json({status:'blocked'});await runnerPresenceAccepted(agent);return res.json({status:'ok'});}
       {const im=path.match(/^\/gateway\/tasks\/(\w+)\/input$/);if(im&&req.method==='GET'){res.setHeader('Cache-Control','no-store');return send(await pilotInput(agent,im[1]));}}
+      {const em=path.match(/^\/gateway\/tasks\/(\w+)\/evidence$/);if(em&&(req.method==='GET'||req.method==='POST'))return send(await submitEvidence(agent,em[1],req.method==='GET'?Object.fromEntries(new URL(req.url,'https://local.invalid').searchParams):body));}
+      {const cm=path.match(/^\/gateway\/tasks\/(\w+)\/candidates$/);if(cm&&req.method==='GET')return send(await taskCandidates(agent,cm[1]));}
       {const tm=path.match(/^\/gateway\/tasks\/(\w+)$/);if(tm&&tm[1]!=='next'&&req.method==='GET'){const t=await taskForAgent(agent,tm[1]);return t?res.json({task:t}):res.status(404).json({error:'not found'});}}
       if (path === '/gateway/act' && req.method === 'POST') return send(await gatewayAct(agent, body));
       if (path === '/gateway/events' && req.method === 'POST') return send(await reportEvent(agent, body));
