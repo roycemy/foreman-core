@@ -9,7 +9,7 @@
       status, timing, budget) and publishes in one call; job text never enters the snapshot; revoke kills the link. */
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const src = fs.readFileSync('api/index.js', 'utf8') + '\nmodule.exports.t={execute,planTaskParts,splitNamedSegments,newTask,getJ,setJ,r,listTasks,listAgents,reassignAsleepQueuedTasks,publicReceiptAuto,publicReceiptRead,publicReceiptRevoke,queueGuidance,completeTask,claimTask};';
-const c = { require, module: { exports: {} }, process: { env: {} }, global: {}, console, fetch: () => { throw Error('NO NETWORK') }, setTimeout, clearTimeout, URL, AbortSignal };
+const c = { require, module: { exports: {} }, process: { env: { ALTER_EVIDENCE_RULE: 'off' } }, global: {}, console, fetch: () => { throw Error('NO NETWORK') }, setTimeout, clearTimeout, URL, AbortSignal };
 vm.runInNewContext(src, c); const f = c.module.exports.t;
 const BBWork = require('./public/js/work-model.js');
 
