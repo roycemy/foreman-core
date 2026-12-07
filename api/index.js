@@ -649,6 +649,11 @@ function botFreshnessWindowMs(a) {
   // (while declaring a shorter cadence, or none) is not asleep, and its queued work is not moved away from it.
   return 2 * Math.max((Number.isFinite(ps) && ps >= 60 && ps <= 3600) ? ps : 0, 300) * 1000;
 }
+/* A bot that cannot work right now: it said so (out of usage, rate limited, auth failed) or it recently let a claim expire.
+   Such a bot gets no unnamed jobs and is left out of routing pools. A job addressed to it by name is still its own. */
+const CANT_WORK_REASONS={usage:'out of usage',rate_limit:'rate limited',auth:'sign-in failed',unknown:'not able to work'};
+function botCantWork(a,atMs){if(!a)return null;const t=atMs||Date.now();if(a.cantWork&&a.cantWork.reason)return {reason:a.cantWork.reason,label:CANT_WORK_REASONS[a.cantWork.reason]||CANT_WORK_REASONS.unknown,source:a.cantWork.source||'bot',at:a.cantWork.at};const d=a.degraded;if(d&&Number.isFinite(Date.parse(d.at||''))&&t-Date.parse(d.at)<DEGRADED_TTL_MS)return {reason:'degraded',label:'missed a claim deadline',source:'inferred',at:d.at};return null;}
+function cantWorkFromState(v){const x=String(v||'').toLowerCase();if(/usage|quota|credit|out_of/.test(x))return 'usage';if(/rate/.test(x))return 'rate_limit';if(/auth|login|sign/.test(x))return 'auth';return null;}
 function botAwake(a, atMs) {
   if (!a || a.status !== 'active' || a.paused || a.harness) return false;
   if (a.hosted) return true;                        // hosted workers run on the server the moment a job lands
@@ -658,7 +663,7 @@ function botAwake(a, atMs) {
 }
 async function freshRoutingPick(cat, excludeIds) {
   const nowMs = Date.now(), skip = new Set(excludeIds || []);
-  const eligible = a => a && a.status === 'active' && !a.harness && !a.hosted && !a.paused && !skip.has(a.id);
+  const eligible = a => a && a.status === 'active' && !a.harness && !a.hosted && !a.paused && !skip.has(a.id) && !botCantWork(a, nowMs);
   const adv = await routingOrDeclared(cat);
   const agents = await listAgents(), pickable = agents.filter(eligible);
   const primary = adv.suggested ? pickable.find(a => a.id === adv.suggested.id) : null;
@@ -676,7 +681,7 @@ async function freshRoutingPick(cat, excludeIds) {
 /* Plain requests have no category score. Prefer the least-loaded awake external bot,
    then recent accepted presence, then stable ID. Never activate a paid hosted worker. */
 async function generalRoutingPick(){
- const agents=(await listAgents()).filter(a=>a.status==='active'&&!a.harness&&!a.hosted&&!a.paused),tasks=await listTasks(),awake=agents.filter(a=>botAwake(a));
+ const agents=(await listAgents()).filter(a=>a.status==='active'&&!a.harness&&!a.hosted&&!a.paused&&!botCantWork(a)),tasks=await listTasks(),awake=agents.filter(a=>botAwake(a));
  const load=a=>tasks.filter(t=>t.assignee===a.id&&['running','queued'].includes(t.status)).length;
  awake.sort((a,b)=>load(a)-load(b)||Date.parse(b.lastSeen||0)-Date.parse(a.lastSeen||0)||String(a.id).localeCompare(String(b.id)));
  return {picked:awake[0]||null,eligible:agents.length,reason:awake.length?'No category match needed: '+awake[0].name+' is awake with '+load(awake[0])+' queued or running jobs. This is availability-based, not a skill claim.':agents.length?'No bot is awake right now. Queued for the first eligible bot to check in.':'No eligible bot connected. Connect a bot to claim this queued task.'};
@@ -1557,8 +1562,8 @@ async function reconcileTaskParents(){for(const p of (await listTasks()).filter(
 /* Queue-drain guidance: jobs queued for a bot are already its owner's assignments, so the bot should never ask which to start. The count and next step ride in every claim/complete response. */
 async function queueGuidance(agent){const q=(await listTasks()).filter(x=>x.assignee===agent.id&&x.status==='queued');return q.length?{queued_for_you:q.length,next:'You have '+q.length+' more job'+(q.length===1?'':'s')+' queued. They are already assigned to you: claim the next one now and work them in order, oldest first, without asking the owner which to start.'}:null;}
 async function claimTask(agent, taskId) { if(agent.status!=='active'||agent.paused||await r(['GET','fm:kill']))return null;await flushDueWakes();await r(['SET','fm:claimSeen:'+agent.id,now(),'EX','604800']);await expireStalledTasks();await expireUnpickedParallelParts();await reconcileTaskParents();await reassignAsleepQueuedTasks(agent.id);const active=(await listTasks()).find(t=>t.assignee===agent.id&&t.status==='running');if(active)return active;let t = null;
-  if (taskId) { const cand = await getJ('fm:task:' + taskId); t = (cand && !cand.orchestration && cand.status === 'queued' && (cand.assignee === agent.id || !cand.assignee)) ? cand : null; } // targeted claim: exact job only, never falls through to the oldest eligible job
-  else { const ts = (await listTasks()).filter(t => !t.orchestration && t.status === 'queued' && (t.assignee === agent.id || !t.assignee)).reverse(); t = ts[0]; } if (!t) return null;
+  if (taskId) { const cand = await getJ('fm:task:' + taskId); t = (cand && !cand.orchestration && cand.status === 'queued' && (cand.assignee === agent.id || (!cand.assignee && !botCantWork(agent)))) ? cand : null; } // targeted claim: exact job only, never falls through to the oldest eligible job
+  else { const ts = (await listTasks()).filter(t => !t.orchestration && t.status === 'queued' && (t.assignee === agent.id || (!t.assignee && !botCantWork(agent)))).reverse(); t = ts[0]; } if (!t) return null;
   const key='fm:task:'+t.id,raw=await r(['GET',key]),live=raw&&JSON.parse(raw);if(!live||live.status!=='queued'||(live.assignee&&live.assignee!==agent.id))return null;t.status = 'running'; t.assignee = agent.id; t.startedAt = now(); t.progressAt = t.startedAt; t.claimedAt = t.startedAt; t.claimAttempts = (t.claimAttempts || 0) + 1; t.claimToken = crypto.randomBytes(8).toString('hex'); delete t.leaseBrokenAt; delete t.needsAttention;if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(t)])!==1)return null; await event(agent.id, 'task_started', 'Started: ' + t.title, { kind: 'TASK_STARTED', taskId: t.id }); return t; }
 /* A finished job must carry a real result: not empty, long enough to be one, and sharing at least one word with what was asked. A failed job is exempt. */
 const MIN_RESULT_CHARS=20,BRIEF_STOP=new Set(['that','this','with','from','have','will','your','them','then','into','about','please','make','give','send','what','when','which','would','could','should','there','their','also','just','some','done','job','task']);
@@ -1601,7 +1606,7 @@ async function completeTaskUnlocked(agent, id, body) { const raw=await r(['GET',
   // Waiting for the owner, or an outcome Alter has not confirmed, is not done. The bot may still report failed (which voids pending requests).
   if (!failed) { const ids = await r(['SMEMBERS', 'fm:taskreqs:' + id]); const open = ids.length ? (await r(['MGET', ...ids.map(x => 'fm:req:' + x)])).filter(Boolean).map(x => JSON.parse(x)).filter(x => ['pending', 'approved', 'reconciling', 'recovering', 'outcome_unknown'].includes(x.status)) : []; if (open.length) return { status: 409, body: { error: 'proposal_unresolved', reason: 'A proposal on this job has no final outcome yet', requests: open.map(x => ({ id: x.id, status: x.status })) } }; } t.status = failed ? 'failed' : 'done'; t.completedBy = agent.id; {const cut=capResult(body.result);t.result=cut.text;if(cut.truncated){t.resultTruncated=true;t.resultChars=cut.chars;}else{delete t.resultTruncated;delete t.resultChars;}} t.finishedAt = now(); if(body&&body.runByAlter===true)t.runByAlter=true; /* hosted worker self-labels: rendered as Run by Alter on <bot>'s account */
   {const c=reportedCost(body);if(c!=null){t.modelCostUsd=Math.round((Number(t.modelCostUsd||0)+c)*1e6)/1e6;t.modelCostSource=t.modelCostSource==='provider'?'provider+bot':'bot';}} await closeJobGrant(t,'Job finished; action grant expired'); if(await r(['EVAL',AGENT_CAS,1,'fm:task:'+id,raw,JSON.stringify(t)])!==1)return {status:409,body:{error:'Task changed. Read it again'}};
-  await touchAgent(agent);if(!failed){const lv=await getJ('fm:agent:'+agent.id);if(lv&&lv.degraded)await updateAgent(agent.id,a=>{delete a.degraded;});}
+  await touchAgent(agent);if(!failed){const lv=await getJ('fm:agent:'+agent.id);if(lv&&(lv.degraded||lv.cantWork))await updateAgent(agent.id,a=>{delete a.degraded;delete a.cantWork;});}
   if (t.pilot && t.pilot.role === 'target') await receipt(agent, 'pilot.handoff', {}, failed ? 'failed' : 'completed', 0, (failed ? 'Reported the caption job failed' : 'Returned the caption draft to the owner') + ' (trial handoff)', t.pilot.requestId, { taskId: t.id, onceKey: 'pilotdone:' + t.id });
   await event(agent.id, failed ? 'failed' : 'completed', (failed ? 'Failed: ' : 'Finished: ') + t.title, { kind: failed ? 'FAILED' : 'COMPLETED', taskId: t.id });
   if(t.createdBy&&t.createdBy!==agent.id&&t.createdBy!=='owner')await event(t.createdBy,failed?'failed':'completed','Delegate '+(failed?'failed: ':'finished: ')+t.title,{kind:failed?'FAILED':'COMPLETED',taskId:t.id,fromAgentId:agent.id});
@@ -2895,7 +2900,7 @@ async function routes(req, res, path, body, agentPre) {
       {const sm=path.match(/^\/gateway\/spend-requests\/(spend_[a-f0-9]+)$/);if(sm&&req.method==='GET'){const q=await getJ('fm:spendRequest:'+sm[1]);return q&&q.agentId===agent.id?res.json({request:q}):res.status(404).json({error:'not found'});}}
       if (path === '/gateway/chat-task' && req.method === 'POST') return send(await chatTask(agent,body));
       if(path==='/gateway/owner-conversation'&&req.method==='POST')return send(await ownerConversation(agent,body,'gateway'));
-      if (path === '/gateway/presence' && (req.method === 'POST' || req.method === 'GET')) {if(agent.status!=='active'||await r(['GET','fm:kill']))return res.status(403).json({status:'blocked'});await runnerPresenceAccepted(agent);return res.json({status:'ok'});}
+      if (path === '/gateway/presence' && (req.method === 'POST' || req.method === 'GET')) {if(agent.status!=='active'||await r(['GET','fm:kill']))return res.status(403).json({status:'blocked'});await runnerPresenceAccepted(agent);{const st=body&&(body.state||body.status_reason||body.botState),cw=cantWorkFromState(st);if(cw)await updateAgent(agent.id,a=>{a.cantWork={reason:cw,at:now(),source:'bot'};});else if(st&&/^(ok|ready|working|idle)$/i.test(String(st))&&agent.cantWork)await updateAgent(agent.id,a=>{delete a.cantWork;});}return res.json({status:'ok'});}
       {const im=path.match(/^\/gateway\/tasks\/(\w+)\/input$/);if(im&&req.method==='GET'){res.setHeader('Cache-Control','no-store');return send(await pilotInput(agent,im[1]));}}
       {const em=path.match(/^\/gateway\/tasks\/(\w+)\/evidence$/);if(em&&(req.method==='GET'||req.method==='POST'))return send(await submitEvidence(agent,em[1],req.method==='GET'?Object.fromEntries(new URL(req.url,'https://local.invalid').searchParams):body));}
       {const cm=path.match(/^\/gateway\/tasks\/(\w+)\/candidates$/);if(cm&&req.method==='GET')return send(await taskCandidates(agent,cm[1]));}
