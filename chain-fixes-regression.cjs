@@ -12,7 +12,7 @@ const BBWork = require('./public/js/work-model.js');
 
 /* --- C: static asserts on the floor de-collision --- */
 const fl = fs.readFileSync('public/js/floor.js', 'utf8'), mt = fs.readFileSync('public/js/components/meeting.js', 'utf8');
-assert(fl.includes('Math.abs(q.x-r.x)<7'), 'labels shift by actual on-screen proximity, not home room');
+assert(!fl.includes('floor-bot-label'), 'quiet floor (Dec 3): no always-on name/status chip to de-collide; name + job live in the one hover tooltip');
 assert(fl.includes("querySelectorAll('.mbub')"), 'status notes stack apart from the handoff bubble');
 assert(mt.includes("(at[1]-17)"), 'handoff bubble rides above the label line');
 const rc = fs.readFileSync('public/js/receipts.js', 'utf8'), wm = fs.readFileSync('public/js/work-model.js', 'utf8');
