@@ -1521,7 +1521,7 @@ async function claimTask(agent, taskId) { if(agent.status!=='active'||agent.paus
 /* A finished job must carry a real result: not empty, long enough to be one, and sharing at least one word with what was asked. A failed job is exempt. */
 const MIN_RESULT_CHARS=20,BRIEF_STOP=new Set(['that','this','with','from','have','will','your','them','then','into','about','please','make','give','send','what','when','which','would','could','should','there','their','also','just','some','done','job','task']);
 function briefTerms(t){const m=String((t.title||'')+' '+(t.brief||'')).toLowerCase().match(/[a-z0-9]{4,}/g)||[];return [...new Set(m.filter(w=>!BRIEF_STOP.has(w)))].slice(0,60);}
-function resultProblem(t,result){const x=String(result==null?'':result).trim();if(!x)return 'The result is empty. Submit what you found or produced.';if(x.length<MIN_RESULT_CHARS)return 'The result is too short to be an answer ('+x.length+' of at least '+MIN_RESULT_CHARS+' characters).';const terms=briefTerms(t),lx=x.toLowerCase();if(terms.length&&!terms.some(w=>lx.includes(w)))return 'The result does not mention anything from the job. Answer the job that was asked.';return null;}
+function resultProblem(t,result){const x=String(result==null?'':result).trim();if(!x)return 'The result is empty. Submit what you found or produced.';if(x.length<MIN_RESULT_CHARS)return 'The result is too short to be an answer ('+x.length+' of at least '+MIN_RESULT_CHARS+' characters).';const terms=briefTerms(t),lx=x.toLowerCase();if(/https?:\/\/[^\s]{4,}/i.test(x))return null;if(terms.length&&!terms.some(w=>lx.includes(w)))return 'The result has no link and does not mention anything from the job. Include a source URL or answer the job that was asked.';return null;}
 async function submitEvidence(agent,id,p){return withJobLock(id,async()=>{
  if(agent.status!=='active'||await r(['GET','fm:kill']))return {status:403,body:{status:'blocked',reason:'Worker unavailable or workspace paused'}};
  const key='fm:task:'+id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t||t.orchestration||t.assignee!==agent.id)return {status:404,body:{error:'task not found'}};
@@ -1543,13 +1543,16 @@ async function taskCandidates(agent,id){const t=await getJ('fm:task:'+id);if(!t|
  return {status:200,body:{taskId:t.id,status:t.status,category:cat,claimAttempts:t.claimAttempts||0,candidates:out,basis:'Raw facts only. Nothing here is scored or ordered.'}};}
 async function completeTask(agent,id,body){return withJobLock(id,()=>completeTaskUnlocked(agent,id,body));}
 async function completeTaskUnlocked(agent, id, body) { const raw=await r(['GET','fm:task:'+id]),t=raw&&JSON.parse(raw); if (!t || t.orchestration || t.assignee !== agent.id) return { status: 404, body: { error: 'task not found' } };
+  if(['done','failed'].includes(t.status))return {status:200,body:{already_completed:true,status:t.status,task:{id:t.id,status:t.status,result:t.result,finishedAt:t.finishedAt}}};
   if(body.claimToken&&t.claimToken&&String(body.claimToken)!==t.claimToken)return {status:409,body:{error:'stale_claim_token',reason:'This job was reclaimed after an inactive claim. Claim it again, then complete that claim.'}};
   if(t.status==='queued'&&(t.leaseBrokenAt||t.reassignedAt||(t.origin==='chat'&&t.createdBy!==agent.id)))return {status:409,body:{error:'Claim the assigned job before completing it'}};
   if (!['running','queued'].includes(t.status)) return {status:409,body:{error:'Task is already terminal',task:t}};
   if (agent.status !== 'active') return { status: 403, body: { error: 'bot_not_active', reason: 'A revoked or inactive bot cannot complete a job' } };
   if (t.pilot && t.status !== 'running') return { status: 409, body: { error: 'Claim the trial job before completing it' } };
   const failed = body.status === 'failed';
-  if (!failed && !t.pilot && body.runByAlter !== true && process.env.ALTER_EVIDENCE_RULE !== 'off') { const prob = resultProblem(t, body.result); if (prob) return { status: 400, body: { error: 'evidence_required', reason: prob } }; }
+  const ruleOff = process.env.ALTER_EVIDENCE_RULE === 'off' && process.env.VERCEL_ENV !== 'production'; /* test-only switch: ignored on production */
+  const evidenceRule = failed ? 'exempt:failed' : t.pilot ? 'exempt:pilot' : body.runByAlter === true ? 'exempt:runByAlter' : ruleOff ? 'off:test-only' : 'applied:min20chars+(url|briefterm)';
+  if (evidenceRule.startsWith('applied')) { const prob = resultProblem(t, body.result); if (prob) return { status: 400, body: { error: 'evidence_required', reason: prob } }; }
   // Waiting for the owner, or an outcome Alter has not confirmed, is not done. The bot may still report failed (which voids pending requests).
   if (!failed) { const ids = await r(['SMEMBERS', 'fm:taskreqs:' + id]); const open = ids.length ? (await r(['MGET', ...ids.map(x => 'fm:req:' + x)])).filter(Boolean).map(x => JSON.parse(x)).filter(x => ['pending', 'approved', 'reconciling', 'recovering', 'outcome_unknown'].includes(x.status)) : []; if (open.length) return { status: 409, body: { error: 'proposal_unresolved', reason: 'A proposal on this job has no final outcome yet', requests: open.map(x => ({ id: x.id, status: x.status })) } }; } t.status = failed ? 'failed' : 'done'; t.result = String(body.result || '').slice(0, 4000); t.finishedAt = now(); if(body&&body.runByAlter===true)t.runByAlter=true; /* hosted worker self-labels: rendered as Run by Alter on <bot>'s account */
   {const c=reportedCost(body);if(c!=null){t.modelCostUsd=Math.round((Number(t.modelCostUsd||0)+c)*1e6)/1e6;t.modelCostSource=t.modelCostSource==='provider'?'provider+bot':'bot';}} await closeJobGrant(t,'Job finished; action grant expired'); if(await r(['EVAL',AGENT_CAS,1,'fm:task:'+id,raw,JSON.stringify(t)])!==1)return {status:409,body:{error:'Task changed. Read it again'}};
@@ -1561,7 +1564,7 @@ async function completeTaskUnlocked(agent, id, body) { const raw=await r(['GET',
   if(t.parentId)await refreshTaskParent(t.parentId);
   if(!t.parentId)await notifyOwnerCompletion(t.id,failed?'failed':'done');
   const g=await queueGuidance(agent);
-  return { status: 200, body: { task: t, ...(g||{}) } }; }
+  return { status: 200, body: { task: t, evidenceRule, ...(g||{}) } }; }
 // Read-only, bot-scoped notifications. No task claim, presence update or external delivery.
 async function notifications(agent, after) {
   if(agent.status!=='active'||await r(['GET','fm:kill']))return {status:403,body:{status:'blocked',reason:'Worker revoked or workspace paused'}};
