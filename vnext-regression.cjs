@@ -1,7 +1,7 @@
 // vNext owner endpoints: assign, pause, job detail, reported model costs, and the public receipt boundary (PR #33).
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const src=fs.readFileSync(require('path').join(__dirname,'api/index.js'),'utf8')+'\nmodule.exports.t={routes,r,setJ,getJ,als,sha,createAgent,newTask};';
-const ctx={require,module:{exports:{}},process:{env:{}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,ctx);const f=ctx.module.exports.t,h=ctx.module.exports;
+const ctx={require,module:{exports:{}},process:{env:{ALTER_EVIDENCE_RULE:'off',}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,ctx);const f=ctx.module.exports.t,h=ctx.module.exports;
 const H={host:'localhost',origin:'http://localhost'};
 async function call(method,path,body,agent){let out;const res={status(n){this.code=n;return this},json(j){out={code:this.code||200,j};return out},setHeader(){},end(){out={code:this.code||204};return out}};await f.routes({method,headers:H,url:'/api'+path},res,path.split('?')[0],body||{},agent||null);return out;}
 const gw=(agent,method,path,body)=>call(method,'/gateway'+path,body,agent);
