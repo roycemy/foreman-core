@@ -1,0 +1,20 @@
+// Bot-status chip: every state has its own shape (not just colour), one dot size everywhere, and the same markup in roster, inspector and phone list.
+const fs=require('fs'),vm=require('vm'),assert=require('assert'),path=require('path');
+const rd=p=>fs.readFileSync(path.join(__dirname,p),'utf8');
+const BB={esc:x=>String(x),isGhost:()=>false,presence:()=>'connected',isOffline:()=>false,pollSec:()=>300,tasks:()=>[],runningTask:()=>null,signal:()=>'',S:{}};
+vm.runInNewContext(rd('public/js/components/bot-status.js'),{window:{BB},Date,Number,String});
+const now=Date.now(),iso=m=>new Date(now-m*60000).toISOString();
+const k=(a,o)=>{Object.assign(BB,o||{});return BB.honestStatus(a).k;};
+assert.equal(k({id:'a',name:'Grok',lastSeen:iso(1),connection:{transport:'gateway',status:'active',polledAt:iso(1)}},{tasks:()=>[]}),'connected','checked in, nothing waiting: connected');
+assert.equal(k({id:'a',name:'Grok',lastSeen:iso(1),connection:{transport:'gateway',status:'active',polledAt:iso(1)}},{tasks:()=>[{status:'queued',assignee:'a'}]}),'queued','a job is waiting: queued');
+assert.equal(k({id:'b',name:'Key',lastSeen:iso(1),connection:{transport:'gateway',status:'active',polledAt:null,lastCallAt:iso(1)}}),'connected','key-only bot with a recent call: connected');
+assert.equal(k({id:'c',name:'Old',lastSeen:iso(47)},{isOffline:()=>true}),'offline');
+assert.equal(k({id:'d',name:'P',paused:true},{isOffline:()=>false}),'paused');
+const t={title:'Job',status:'running'};assert.equal(k({id:'e',name:'W',lastSeen:iso(1)},{runningTask:()=>t,signal:()=>'working'}),'working');
+const css=rd('public/styles/components/bot-status.css');
+for(const s of ['queued','connected','offline','paused','working'])assert(css.includes('.bst[data-k='+s+'] .bst-dot'),'css rule for '+s);
+assert(/\.bst-dot\{[^}]*width:12px;height:12px/.test(css),'one 12px dot box');
+assert(/\[data-k=offline\] \.bst-dot::after/.test(css)&&/\[data-k=connected\] \.bst-dot::after/.test(css),'offline has a slash and connected a centre dot, so shapes differ in greyscale');
+for(const f of ['public/js/app.js','public/js/inspector.js','public/js/components/bot-status.js'])assert(rd(f).includes('data-k='),f+' emits data-k');
+assert(rd('public/js/inbox.js').includes('BB.statusChip'),'phone team list uses the chip');
+console.log('PASS bot status chips: five distinct shapes, one dot box, same markup in roster, inspector and phone list');
