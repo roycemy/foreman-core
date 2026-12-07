@@ -997,25 +997,19 @@ async function expireStalledTasks(){await pilotSettleAll();const stale=(await li
     const rq={...t,status:'queued',leaseBrokenAt:now()};delete rq.startedAt;delete rq.progressAt;delete rq.claimedAt;delete rq.claimToken;
     await closeJobGrant(rq,'Claim stalled; action grant closed');
     if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(rq)])!==1)return;changed=true;
-    await markDegraded(t.assignee,'stalled',t.id);
     await event(null,'reclaimed','Requeued "'+rq.title+'": no progress for 30 minutes. Attempt '+(attempts+1)+' of '+CLAIM_ATTEMPT_MAX+'.',{kind:'WAITING',taskId:rq.id});
     if(rq.assignee)await maybeWakeBot(rq.assignee,{sourceId:rq.id});return;}}
   const next={...t,status:'failed',result:'Auto-stopped: no progress for 30 minutes',finishedAt:now(),autoStopped:true};
   await closeJobGrant(next,'Job auto-stopped after 30 minutes without progress; action grant expired');
   if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
-  if(next.assignee){await markDegraded(next.assignee,'stalled',next.id);}
   if(next.assignee)await event(next.assignee,'blocked','Job auto-stopped after 30 minutes without progress: '+next.title,{kind:'BLOCKED',taskId:next.id});});}
  if(changed)bust();}
 /* Pickup deadline for fan-out parallel parts: a parallel part still queued PARALLEL_PICKUP_MS after
    creation never got picked up, so mark it 'Not run — no pickup' and let the combining part release
    with the answers that arrived. Not bot-specific; claimed or running parts are never touched. */
 async function expireUnpickedParallelParts(){const stale=(await listTasks()).filter(t=>t.parallel&&t.parentId&&t.status==='queued'&&Date.parse(now())-Date.parse(t.createdAt||0)>PARALLEL_PICKUP_MS);for(const t0 of stale){await withJobLock(t0.id,async()=>{const key='fm:task:'+t0.id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t||t.status!=='queued'||Date.parse(now())-Date.parse(t.createdAt||0)<=PARALLEL_PICKUP_MS)return;const next={...t,status:'failed',result:'Not run — no pickup',notRun:true,finishedAt:now()};await closeJobGrant(next,'Pickup deadline passed; grant expired');if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;if(t.assignee)await event(t.assignee,'blocked','No pickup within 5 minutes: "'+t.title+'" was released so the plan can finish without it.',{kind:'BLOCKED',taskId:t.id});if(t.parentId)await refreshTaskParent(t.parentId);});}}
-const CLAIM_LEASE_MS=Math.max(60000,parseInt(process.env.ALTER_CLAIM_LEASE_MS,10)||600000);
+const CLAIM_LEASE_MS=Math.max(60000,parseInt(process.env.ALTER_CLAIM_LEASE_MS,10)||1800000);
 const CLAIM_ATTEMPT_MAX=3;
-/* A bot whose claim expired with no progress is marked degraded: it took work and did not do it. Unnamed jobs stop going to it until it finishes a job or the mark ages out.
-   The mark is a fact about what happened (when, which job), not a diagnosis: the cause (out of usage, rate limit, auth) is only shown when the bot says so. */
-const DEGRADED_TTL_MS=30*60*1000;
-async function markDegraded(agentId,reason,taskId){if(!agentId)return;await updateAgent(agentId,a=>{const n=((a.degraded&&a.degraded.count)||0)+1;a.degraded={at:now(),reason:reason||'claim_expired',taskId:taskId||null,count:n};});}
 // A claimed job whose bot never started it (no task event since claim, no open work request, claimant gone quiet)
 // is invisible to the 30-minute stall rule, which needs progress to stop. Break the claim: the job requeues a few
 // times, then fails as needing attention. Jobs with open requests (email, browser, shell) never auto-requeue:
@@ -1034,14 +1028,12 @@ async function leaseRequeueOrphanedTasks(){const stale=(await listTasks()).filte
    const next={...t,status:'failed',result:'Needs attention: claimed '+attempts+' times without ever starting',finishedAt:now(),needsAttention:true};
    await closeJobGrant(next,'Job failed after '+attempts+' claims without progress; action grant expired');
    if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
-   await markDegraded(t.assignee,'claim_expired',t.id);
    await event(null,'needs_attention','Needs attention: "'+next.title+'" was claimed '+attempts+' times without ever starting. Create a fresh job or run it yourself.',{kind:'FAILED',taskId:next.id});
    if(next.parentId)await refreshTaskParent(next.parentId);return;}
   const next={...t,status:'queued',leaseBrokenAt:now()};delete next.startedAt;delete next.progressAt;delete next.claimedAt;delete next.claimToken;
   await closeJobGrant(next,'Claim expired without progress; action grant closed');
   if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return;changed=true;
-  await markDegraded(t.assignee,'claim_expired',t.id);
-  await event(null,'reclaimed','Requeued "'+next.title+'": claimed '+attempts+' time(s) with no update for '+Math.round(CLAIM_LEASE_MS/60000)+' min. Attempt '+(attempts+1)+' of '+CLAIM_ATTEMPT_MAX+'. The bot is marked as not responding until it finishes a job.',{kind:'WAITING',taskId:next.id});
+  await event(null,'reclaimed','Requeued "'+next.title+'": claimed '+attempts+' time(s) without ever starting. Attempt '+(attempts+1)+' of '+CLAIM_ATTEMPT_MAX+'.',{kind:'WAITING',taskId:next.id});
   if(next.assignee)await maybeWakeBot(next.assignee,{sourceId:next.id});});}
  if(changed)bust();}
 const POLL_LATE_MS=Math.max(60000,parseInt(process.env.ALTER_POLL_LATE_MS,10)||300000);
@@ -1567,7 +1559,7 @@ async function completeTaskUnlocked(agent, id, body) { const raw=await r(['GET',
   // Waiting for the owner, or an outcome Alter has not confirmed, is not done. The bot may still report failed (which voids pending requests).
   if (!failed) { const ids = await r(['SMEMBERS', 'fm:taskreqs:' + id]); const open = ids.length ? (await r(['MGET', ...ids.map(x => 'fm:req:' + x)])).filter(Boolean).map(x => JSON.parse(x)).filter(x => ['pending', 'approved', 'reconciling', 'recovering', 'outcome_unknown'].includes(x.status)) : []; if (open.length) return { status: 409, body: { error: 'proposal_unresolved', reason: 'A proposal on this job has no final outcome yet', requests: open.map(x => ({ id: x.id, status: x.status })) } }; } t.status = failed ? 'failed' : 'done'; t.completedBy = agent.id; {const cut=capResult(body.result);t.result=cut.text;if(cut.truncated){t.resultTruncated=true;t.resultChars=cut.chars;}else{delete t.resultTruncated;delete t.resultChars;}} t.finishedAt = now(); if(body&&body.runByAlter===true)t.runByAlter=true; /* hosted worker self-labels: rendered as Run by Alter on <bot>'s account */
   {const c=reportedCost(body);if(c!=null){t.modelCostUsd=Math.round((Number(t.modelCostUsd||0)+c)*1e6)/1e6;t.modelCostSource=t.modelCostSource==='provider'?'provider+bot':'bot';}} await closeJobGrant(t,'Job finished; action grant expired'); if(await r(['EVAL',AGENT_CAS,1,'fm:task:'+id,raw,JSON.stringify(t)])!==1)return {status:409,body:{error:'Task changed. Read it again'}};
-  await touchAgent(agent);if(!failed){const lv=await getJ('fm:agent:'+agent.id);if(lv&&lv.degraded)await updateAgent(agent.id,a=>{delete a.degraded;});}
+  await touchAgent(agent);
   if (t.pilot && t.pilot.role === 'target') await receipt(agent, 'pilot.handoff', {}, failed ? 'failed' : 'completed', 0, (failed ? 'Reported the caption job failed' : 'Returned the caption draft to the owner') + ' (trial handoff)', t.pilot.requestId, { taskId: t.id, onceKey: 'pilotdone:' + t.id });
   await event(agent.id, failed ? 'failed' : 'completed', (failed ? 'Failed: ' : 'Finished: ') + t.title, { kind: failed ? 'FAILED' : 'COMPLETED', taskId: t.id });
   if(t.createdBy&&t.createdBy!==agent.id&&t.createdBy!=='owner')await event(t.createdBy,failed?'failed':'completed','Delegate '+(failed?'failed: ':'finished: ')+t.title,{kind:failed?'FAILED':'COMPLETED',taskId:t.id,fromAgentId:agent.id});
