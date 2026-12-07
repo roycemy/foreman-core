@@ -247,6 +247,66 @@ function figureSVG(a,opts){opts=opts||{};const e=opts.cast!=null?BB.CAST[opts.ca
   }
   const queuedTask = a => BB.tasks().some(x => x.assignee === a.id && x.status === 'queued');
   const paceable = a => queuedTask(a) && !BB.runningTask(a) && !BB.isGhost(a) && !BB.withOwner(a) && BB.presence(a) !== 'revoked' && !a.paused && !BB.S.killed && !['reconnect', 'dark', 'msg', 'late'].includes(BB.botState(a).kind);
+  /* ---------- v4 (Dec 7): lively floor for a team job ----------
+     While a team job (a run with two or more parts) is queued or running, each bot on it keeps moving calmly between real spots:
+     its own desk, a teammate's desk on the same job, and the meeting-room board, along the floor's own walk graph.
+     Needs approval, Reconnect, Blocked and Budget interrupts win: those bots stay where the interrupt puts them and show no line.
+     Reduced motion: no walking; the line above the head can still update. */
+  const INTERRUPT = ['needs', 'reconnect', 'blocked', 'off'];
+  function teamRuns() {
+    const W = window.BBWork; if (!W || !BB.S) return [];
+    return W.buildRuns(BB.S.tasks || []).filter(r => r.active && r.parts.length >= 2);
+  }
+  const isCombine = p => !!(p.dependsOnAll && p.dependsOnAll.length);
+  /* the bot's own part on an active team run (its current part first: running, then queued, then waiting) */
+  function teamPartOf(a) {
+    for (const r of teamRuns()) {
+      const mine = r.parts.filter(p => p.assignee === a.id);
+      const p = mine.find(x => x.status === 'running') || mine.find(x => x.status === 'queued') || mine.find(x => x.status === 'waiting');
+      if (p) return { run: r, part: p };
+    }
+    return null;
+  }
+  function interrupted(a) {
+    const k = BB.botState(a).kind;
+    return INTERRUPT.includes(k) || BB.isGhost(a) || BB.withOwner(a);
+  }
+  const lively = a => !!teamPartOf(a) && !interrupted(a);
+  function teamBots(run) {
+    const ids = []; run.parts.forEach(p => { if (p.assignee && !ids.includes(p.assignee)) ids.push(p.assignee); });
+    return ids.map(id => BB.agent(id)).filter(Boolean);
+  }
+  /* spots: own desk (home target), a teammate's desk (offset a step so two figures don't stack), the board */
+  function spotsFor(a, home) {
+    const tp = teamPartOf(a), out = [{ k: 'desk', p: home.p }];
+    if (tp) teamBots(tp.run).forEach(b => { if (b.id === a.id) return; const rb = F[b.id]; if (rb && rb.tp) out.push({ k: 'mate:' + b.id, p: [rb.tp[0] + 4.2, rb.tp[1] + 1.6] }); });
+    if (BB.propPoint) { const b = BB.propPoint('sales', 1); out.push({ k: 'board', p: [b[0], b[1] + 3] }); }
+    return out;
+  }
+  function livelyPace(r, a, home) {
+    if (!lively(a) || BB.reduced() || BB.phone()) { if (r.liveT) { clearTimeout(r.liveT); r.liveT = 0; } if (r.liveAway && !r.pacing && r.tp) { r.liveAway = false; walkTo(r, r.tp[0], r.tp[1]); } return; }
+    if (r.liveT || r.pacing) return;
+    r.liveT = setTimeout(async () => {
+      r.liveT = 0;
+      const still = () => lively(a) && !r.away && !BB.reduced() && !document.hidden;
+      if (!still() || r.el.classList.contains('walk')) { livelyPace(r, a, home); return; }
+      const spots = spotsFor(a, home);
+      /* calm: a bot mostly goes back to its own desk between visits, and never walks to a spot another bot is at or heading to */
+      const taken = p => Object.values(F).some(o => o !== r && ((o.liveDest && Math.hypot(o.liveDest[0] - p[0], o.liveDest[1] - p[1]) < 5) || (o.x != null && Math.hypot(o.x - p[0], o.y - p[1]) < 5)));
+      const away = r.liveStep != null && r.liveStep !== 0;
+      let idx = away ? 0 : 1 + Math.floor(Math.random() * Math.max(1, spots.length - 1));
+      if (idx >= spots.length) idx = 0;
+      for (let k = 0; k < spots.length && idx !== 0 && taken(spots[idx].p); k++) idx = (idx + 1) % spots.length;
+      if (idx !== 0 && taken(spots[idx].p)) idx = 0;
+      r.liveStep = idx;
+      const s = spots[idx];
+      r.liveDest = s.p;
+      r.pacing = true; r.liveAway = s.k !== 'desk';
+      try { await walkTo(r, s.p[0], s.p[1]); } finally { r.pacing = false; }
+      /* pause a few seconds at each spot, then move on */
+      r.liveT = setTimeout(() => { r.liveT = 0; livelyPace(r, a, home); }, 3500 + Math.random() * 2500);
+    }, r.liveStep == null ? 1500 + Math.random() * 1500 : 0);
+  }
   /* Ambient queue pacing: a bot with a real queued job stands and, every 20-40 s, takes a slow walk a few steps
      from its desk and back. Movement is tied only to a real queued task: it stops the moment the job is claimed,
      starts running, or goes away. Reduced motion or a hidden tab: the bot just stands, no pacing. */
@@ -284,7 +344,7 @@ function figureSVG(a,opts){opts=opts||{};const e=opts.cast!=null?BB.CAST[opts.ca
   function ensure(a, i) {
     let r = F[a.id]; if (r) return r;
     const el = document.createElement('div'); el.className = 'ch'; el.tabIndex = 0; el.setAttribute('role', 'button'); el.dataset.id = a.id;
-    el.innerHTML = '<div class="body"><div class="avs"></div></div><span class="floor-bot-label"><b></b><small></small><i class="lprog" hidden><b></b></i></span>'; el.style.setProperty('--bd', (-(BB.hash(a.id) % 32) / 10) + 's'); el.style.setProperty('--fig', (fw * (BB.phone() ? .062 : .054)) + 'px');
+    el.innerHTML = '<div class="body"><div class="avs"></div></div>'; /* quiet floor (Dec 3): no always-on chip; name + job show in the one hover/focus tooltip */ el.style.setProperty('--bd', (-(BB.hash(a.id) % 32) / 10) + 's'); el.style.setProperty('--fig', (fw * (BB.phone() ? .062 : .054)) + 'px');
     el.addEventListener('click', () => { if (BB.sleeping && BB.sleeping(BB.agent(a.id)) && BB.reconnect) BB.reconnect(a.id); else if(BB.openInspector) BB.openInspector(a.id); });
     el.addEventListener('mouseenter', () => liveTip(a.id, true)); el.addEventListener('mouseleave', () => liveTip(a.id, false));
     el.addEventListener('focus', () => liveTip(a.id, true)); el.addEventListener('blur', () => liveTip(a.id, false));
@@ -299,21 +359,12 @@ function figureSVG(a,opts){opts=opts||{};const e=opts.cast!=null?BB.CAST[opts.ca
     as.forEach((a, i) => {
       const r = ensure(a, i), t = targetOf(a, waitList), s = BB.botState(a);
       r.el.classList.toggle('owner-revoked',a.status==='revoked'&&a.revokedBy==='owner');r.el.classList.toggle('ghost', BB.isGhost(a)); r.el.classList.toggle('paused', s.kind === 'off'); r.el.dataset.signal = BB.signal(a); r.el.classList.toggle('dark', s.kind === 'dark' || s.kind === 'late' || s.kind === 'msg');
-      /* labels de-collide by where bots actually stand, not by home room: two bots from different rooms
-         (meeting for a handoff, gathered at the tray) still stack apart instead of covering each other */
-      const near=as.filter(b=>{const q=F[b.id];return q&&r.x!=null&&q.x!=null&&Math.abs(q.x-r.x)<7&&Math.abs(q.y-r.y)<7;}).sort((x,y)=>String(x.id).localeCompare(String(y.id))), labelShift=near.length>1?(near.findIndex(b=>b.id===a.id)%2?28:-28):0;
-      r.el.style.setProperty('--label-shift',labelShift+'px');
-      r.el.querySelector('.floor-bot-label b').textContent=a.name;
-      r.el.querySelector('.floor-bot-label small').textContent=BB.isGhost(a)?'Not connected':a.status==='revoked'?'Access revoked':BB.presence(a)==='reconnect'?'Reconnect':BB.tasks().some(x=>x.assignee===a.id&&['queued','waiting'].includes(x.status))?'Work queued':['dark','late'].includes(s.kind)?'No recent activity':s.kind==='msg'?'Acts when messaged':BB.signal(a)==='working'&&BB.runningTask(a)?'Working':a.paused||BB.S.killed?'Paused':'Idle';
-      /* label progress bar: real steps of the run this bot's current job belongs to; hidden for single-step jobs */
-      const pt=BB.runningTask(a)||BB.tasks().filter(x=>x.assignee===a.id&&x.status==='queued').sort((x,y)=>String(x.createdAt).localeCompare(String(y.createdAt)))[0]||null, pg=pt&&window.BBWork?BBWork.runProgress(BB.tasks(),pt.id):null;
-      const lp=r.el.querySelector('.lprog'); if(pg){lp.hidden=false;lp.firstChild.style.width=Math.round(pg.done/pg.total*100)+'%';lp.setAttribute('aria-label',pg.done+' of '+pg.total+' steps done');}else lp.hidden=true;
       r.el.setAttribute('aria-label', a.name + ': ' + BB.statusLine(a) + (BB.sleeping && BB.sleeping(a) ? '. Open connection setup' : '. Open details'));
       const moved = r.tk !== t.k || !r.tp || Math.abs(r.tp[0] - t.p[0]) + Math.abs(r.tp[1] - t.p[1]) > .3;
       r.tk = t.k; r.tp = t.p;
       if (r.x == null) setPos(r, t.p[0], t.p[1], 0); else if (moved && !r.away && !r.pacing) walkTo(r, t.p[0], t.p[1]);
       draw(r);
-      pace(r, a, t);
+      if (teamPartOf(a)) { if (r.paceT) { clearTimeout(r.paceT); r.paceT = 0; } livelyPace(r, a, t); } else pace(r, a, t);
       /* design pack v3: walk-gather-carry only on a real running job; crate leaves with the job */
       const rt = BB.runningTask(a);
       if (rt) {if(!r.el.querySelector('.crate')&&BB.CRATE)r.el.querySelector('.body').insertAdjacentHTML('beforeend',BB.CRATE);r.el.classList.add('has-desk-crate');}
@@ -326,58 +377,131 @@ function figureSVG(a,opts){opts=opts||{};const e=opts.cast!=null?BB.CAST[opts.ca
     if (tray) tray.classList.toggle('waiting', waiting);
     const empty = $('#floor-empty'); if (empty) empty.hidden = as.length > 0;
   }
+  /* ---------- v4: one short line above each working bot on a team job ----------
+     Real first: a recent bot-reported update on that bot's part, a source URL it reported ("Reading domain"), the combining part
+     running ("Combining"), a handoff to the combining bot. Otherwise the approved fallback set rotates every few seconds; the
+     job-specific "Drafting tiers" / "Checking infra" join the rotation only when the job's own text mentions tiers / infra. */
+  const FALLBACK = ['Combobulating', 'Tracing sources', 'Cross-checking', 'Gathering pages', 'Weighing options', 'Sharpening this'];
+  const URL_RE = /https?:\/\/[^\s<>"')\]]+/;
+  const dom = u => BB.answerReceipt ? BB.answerReceipt.domain(u.replace(/[.,;:!?]+$/, '')) : u;
+  function reportedFor(part) {
+    const now = BB.now(); let best = null;
+    for (const e of (BB.S && BB.S.events) || []) { if (!e || e.type !== 'reported' || e.taskId !== part.id || !e.text) continue; const at = Date.parse(e.at); if (!Number.isFinite(at) || now - at > 120000) continue; if (!best || at > Date.parse(best.at)) best = e; }
+    return best ? String(best.text).trim() : null;
+  }
+  function realLine(a, tp) {
+    const { run, part } = tp;
+    const rep = reportedFor(part);
+    if (rep) { const u = URL_RE.exec(rep); if (u) return 'Reading ' + dom(u[0]); const one = rep.replace(/\s+/g, ' '); if (one.length <= 28 && !/[.!?]$/.test(one)) return one; }
+    if (isCombine(part) && part.status === 'running') return 'Combining';
+    const comb = run.parts.find(isCombine);
+    if (comb && comb.status === 'queued' && run.parts.filter(p => !isCombine(p)).every(p => ['done', 'failed', 'stopped'].includes(p.status)) && comb.assignee === a.id) return 'Combining';
+    return null;
+  }
+  function fallbackFor(run, a) {
+    /* the owner's full request survives in each part's brief ("Original request: ..."); the parent title is cut at 120 chars */
+    const texts = [run.task.title, run.task.brief].concat(run.parts.map(p => p.brief)).filter(Boolean).map(t => { const i = String(t).indexOf('Original request: '); return i >= 0 ? String(t).slice(i + 18) : String(t); });
+    const clauses = [...new Set(texts)].join(' ').split(/[,;.\n]|\bthen\b/);
+    const angles = run.parts.filter(p => !isCombine(p));
+    const names = teamBots(run).map(b => b.name);
+    const out = FALLBACK.slice();
+    /* job-specific words go to the bot the job's own text names in the same clause ("Muse proposes Alter pricing tiers").
+       If no bot is named next to the word, nobody gets the job-specific word; the generic set is used. */
+    /* skipInfra: "which tiers need infra" is about infra, so it doesn't also hand "Drafting tiers" to that bot */
+    const owns = (re, skipInfra) => {
+      const cs = clauses.filter(c => re.test(c) && !(skipInfra && /\binfra\w*/i.test(c))); if (!cs.length) return false;
+      const named = cs.flatMap(c => names.filter(n => c.toLowerCase().includes(n.toLowerCase())));
+      if (named.length) return named.includes(a.name);
+      const mine = angles.find(p => p.assignee === a.id);
+      return !!mine && re.test(String(mine.title || '') + ' ' + String(mine.brief || ''));
+    };
+    const infra = owns(/\binfra\w*/i), tiers = owns(/\btiers?\b/i, true);
+    if (infra) out.unshift('Checking infra');
+    if (tiers) out.unshift('Drafting tiers');
+    return out;
+  }
+  const ROTATE_MS = 4000;
+  function lineFor(a, tp, tick) {
+    const real = realLine(a, tp);
+    if (real) return { text: real, real: true };
+    const set = fallbackFor(tp.run, a);
+    /* stagger by the bot's place on the job so two bots on the same job never show the same generic line at once */
+    const mates = teamBots(tp.run), order = Math.max(0, mates.findIndex(b => b.id === a.id));
+    /* spread the bots across the rotation (e.g. 3 bots over 6 lines -> offsets 0, 2, 4) so no two show the same line at once */
+    const off = Math.round(order * set.length / Math.max(1, mates.length));
+    return { text: set[(tick + off) % set.length], real: false };
+  }
+  function sayTick() { return Math.floor(Date.now() / ROTATE_MS); }
+  function sayFor(r, a) {
+    let el = r.el.querySelector(':scope > .say');
+    const tp = BB.phone() ? null : teamPartOf(a);
+    if (!tp || interrupted(a)) { if (el) el.remove(); return null; }
+    const l = lineFor(a, tp, sayTick());
+    if (!el) { el = document.createElement('div'); el.className = 'say'; el.setAttribute('aria-hidden', 'true'); r.el.appendChild(el); }
+    if (el.dataset.text !== l.text) { el.dataset.text = l.text; el.textContent = l.text; el.dataset.real = String(l.real); el.classList.remove('swap'); void el.offsetWidth; if (!BB.reduced()) el.classList.add('swap'); }
+    el.style.setProperty('--up', '0px'); el.hidden = false;
+    return el;
+  }
+  /* de-collide: if two lines overlap, lift the later one; if lines still overlap each other or another figure's head, hide the one
+     that is less clear (fallback before real, then later in DOM order) */
+  function decollide() {
+    const says = [...document.querySelectorAll('#chl .ch > .say')].filter(s => !s.hidden || s.dataset.hid);
+    says.forEach(s => { s.hidden = false; s.style.setProperty('--up', '0px'); });
+    const figs = [...document.querySelectorAll('#chl .ch')].map(c => { const b = c.querySelector('.body').getBoundingClientRect(); return { c, b }; });
+    const hit = (x, y) => x.left < y.right - 2 && x.right > y.left + 2 && x.top < y.bottom - 2 && x.bottom > y.top + 2;
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < says.length; i++) for (let j = i + 1; j < says.length; j++) {
+        const A = says[i], B = says[j]; if (A.hidden || B.hidden) continue;
+        if (hit(A.getBoundingClientRect(), B.getBoundingClientRect())) {
+          const lift = A.getBoundingClientRect().bottom - B.getBoundingClientRect().top + 6;
+          const up = parseFloat(B.style.getPropertyValue('--up')) || 0;
+          if (pass < 2 && up - lift > -60) B.style.setProperty('--up', (up - lift) + 'px'); else B.hidden = true;
+        }
+      }
+    }
+    says.forEach(s => {
+      if (s.hidden) return; const sr = s.getBoundingClientRect();
+      if (figs.some(f => f.c !== s.parentNode && hit(sr, { left: f.b.left, right: f.b.right, top: f.b.top, bottom: f.b.top + f.b.height * .45 }))) s.hidden = true;
+    });
+  }
+  function saysAll() { if (!BB.S) return; BB.agents().forEach(a => { const r = F[a.id]; if (r) sayFor(r, a); }); requestAnimationFrame(decollide); }
+  setInterval(() => { if (!document.hidden) saysAll(); }, 1000);
+  /* phone: one live row for a team job. The bot shown is the one running (else the next queued); its line is the same source as the floor. */
+  BB.floorLive = { phoneRow(t) {
+    const run = teamRuns().find(r => r.id === t.id); if (!run) return null;
+    const parts = run.parts.filter(p => p.assignee);
+    const p = parts.find(x => x.status === 'running') || parts.find(x => x.status === 'queued'); if (!p) return null;
+    const a = BB.agent(p.assignee); if (!a) return null;
+    return { bot: a.name, text: lineFor(a, { run, part: p }, sayTick()).text };
+  } };
+  /* phone "Your team" list: a bot on an active team job shows the same live line as the live row (never the planner's "<Bot> angle" part title); 'Working' if no line. Idle and finished states are untouched. */
+  BB.floorLive.botLine = a => { const tp = teamPartOf(a); if (!tp) return null; return lineFor(a, tp, sayTick()).text || 'Working'; };
+  BB.floorSays = () => [...document.querySelectorAll('#chl .ch > .say')].map(s => ({ bot: (BB.agent(s.parentNode.dataset.id) || {}).name, text: s.dataset.text, real: s.dataset.real === 'true', hidden: s.hidden }));
   /* overlays that follow figures: typing bubble, activity glyph, inspected ring, collab line + card, the tray card */
   function place() {
     if (!built || !BB.S) return;
     const ov = $('#ov'); BB.$$('.fx,.collab', ov).forEach(e => e.remove());
     const pos = id => { const r = F[id]; return r && r.x != null ? [r.x, r.y] : null; };
-    /* status notes stack apart from each other AND from a live handoff bubble (.mbub), which owns the space above a meeting sender */
+    /* the Finished note keeps clear of a live handoff bubble (.mbub), which owns the space above a meeting sender */
     const notes = [...ov.querySelectorAll('.mbub')].map(b => { const SW = ov.clientWidth || 1000, SH = ov.clientHeight || 700, l = parseFloat(b.style.left) || 0, t = parseFloat(b.style.top) || 0, w = (b.offsetWidth || 160) / SW * 100, h = (b.offsetHeight || 40) / SH * 100; return { l: l, r: l + w, t: t - h, b: t + h }; });
     BB.agents().forEach((a, i) => {
       const r = F[a.id], p = pos(a.id); if (!r || !p) return;
       const k = BB.activity(a), sit = r.key && r.key.includes('|sit|');
-      /* short update above the head, from the bot's real task state only (BBWork.botBubble). Text, no motion; stacked apart so neighbours never overlap.
-         Anything not shown here is in the Work panel's recent updates. */
-      if (window.BBWork) { const nb = window.BBWork.botBubble(a, BB.S, Math.floor(BB.now() / 15000) * 15000);
-        if (nb) { const SW = ov.clientWidth || 1000, SH = ov.clientHeight || 700;
-          const n = document.createElement('div'); n.className = 'fx wnote tone-' + nb.tone; n.textContent = nb.text; if (nb.sub) { const sb = document.createElement('small'); sb.textContent = nb.sub; n.appendChild(sb); } if (nb.more > 0) { const m = document.createElement('small'); m.textContent = '+' + nb.more + ' more in Work'; n.appendChild(m); } n.setAttribute('aria-hidden', 'true'); n.style.visibility = 'hidden'; ov.appendChild(n);
-          const wPct = Math.min(100, (n.offsetWidth || 172) / SW * 100), hPct = (n.offsetHeight || 52) / SH * 100; // the note's measured size as a share of the stage, so spacing works at any width
-          const clampTop = t => Math.max(2 + hPct, Math.min(t, 99)); // the clamp is part of every candidate: resolving against an unclamped spot and clamping after would re-overlap the notes
-          let top = clampTop(p[1] - (sit ? 17 : 20.5)); const left = Math.min(Math.max(p[0] + 1.2, wPct * 0.14 + 1), 100 - wPct * 0.86 - 1);
-          const boxOf = (l, t) => ({ l: l - 0.14 * wPct, r: l + 0.86 * wPct, t: t - hPct, b: t }); // translate(-14%,-100%): the anchor is the note's bottom, 14% in from its left
-          const hits = (l, t) => { const b = boxOf(l, t); return notes.some(q => b.l < q.r + 1 && b.r > q.l - 1 && b.t < q.b + 1 && b.b > q.t - 1); };
-          for (let k = 0; k < 12 && hits(left, top); k++) { const nt = clampTop(top - hPct - 1); if (nt === top) break; top = nt; }
-          if (hits(left, top)) { top = clampTop(p[1] - (sit ? 17 : 20.5)); for (let k = 0; k < 12 && hits(left, top); k++) { const nt = clampTop(top + hPct + 1); if (nt === top) break; top = nt; } } // no room above: stack below instead of overlapping
-          n.style.left = left + '%'; n.style.top = top + '%'; n.style.visibility = ''; notes.push(boxOf(left, top)); } }
       if (r.el.classList.contains('walk')) return; // the glyphs below stay put while a bot is walking; the note above does not blink out
       if (k === 'message') { const b = document.createElement('div'); b.className = 'fx bubble'; b.style.left = (p[0] + 1.2) + '%'; b.style.top = (p[1] - (sit ? 9.6 : 12.4)) + '%'; b.innerHTML = '<i></i><i></i><i></i>'; b.setAttribute('aria-hidden', 'true'); ov.appendChild(b); }
-      if (BB.signal(a) === 'working' && BB.runningTask(a) && !BB.withOwner(a)) { const w = document.createElement('div'); w.className = 'fx wdot'; w.style.left = p[0] + '%'; w.style.top = (p[1] - (sit ? 11.2 : 14)) + '%'; w.style.setProperty('--wd', (-(i * .37)) + 's'); w.setAttribute('aria-hidden', 'true'); ov.appendChild(w); if (BB.useDots && BB.useDots()) return; }
-      else if (k && BB.useDots && BB.useDots() && BB.signal(a) === 'working') return;
-      if (k === 'message') return;
-      else if (k) { const g = document.createElement('div'); g.className = 'fx'; g.style.left = p[0] + '%'; g.style.top = (p[1] - (sit ? 10.4 : 13.2)) + '%'; g.innerHTML = BB.glyph(a, -(i * .37)); ov.appendChild(g); }
+      if (BB.signal(a) === 'working' && BB.runningTask(a) && !BB.withOwner(a) && !r.el.querySelector(':scope > .say')) { const w = document.createElement('div'); w.className = 'fx wdot'; w.style.left = p[0] + '%'; w.style.top = (p[1] - (sit ? 13.4 : 16.2)) + '%'; /* clear of the head and hat */ w.style.setProperty('--wd', (-(i * .37)) + 's'); w.setAttribute('aria-hidden', 'true'); ov.appendChild(w); }
+      /* quiet floor (Dec 3): no research/write glyphs and no per-bot work notes; the working dot is the only always-on mark.
+         Needs you, Reconnect and the tray approval card are unchanged. */
     });
     /* inspected bot: soft ink ring at its feet */
     const ring = $('#ring'), ins = BB.inspected && pos(BB.inspected);
     if (ring) { ring.classList.toggle('on', !!ins); if (ins) ring.firstChild.setAttribute('transform', `translate(${sx(ins).toFixed(1)} ${(sy(ins) - 2).toFixed(1)})`); }
-    /* bots working together: one card per shared job */
-    const cg = $('#collab'); let svg = '';
-    BB.sharedJobs().forEach(job => {
-      const pts = job.bots.map(b => pos(b.id)).filter(Boolean).sort((p, q) => p[0] - q[0]); if (pts.length < 2) return;
-      const S = pts.map(p => [sx(p), sy(p)]);
-      let d = 'M' + S[0][0].toFixed(1) + ',' + (S[0][1] - 34).toFixed(1);
-      let mid = null;
-      for (let j = 1; j < S.length; j++) { const a = S[j - 1], b = S[j], mx = (a[0] + b[0]) / 2 + 70, my = (a[1] + b[1]) / 2 - 34; d += ` Q${mx.toFixed(1)},${my.toFixed(1)} ${b[0].toFixed(1)},${(b[1] - 34).toFixed(1)}`; if (j === Math.ceil((S.length - 1) / 2)) mid = [(a[0] + 2 * mx + b[0]) / 4, (a[1] - 34 + 2 * my + b[1] - 34) / 4]; }
-      svg += `<path d="${d}"/>` + S.map(p => `<ellipse cx="${p[0].toFixed(1)}" cy="${(p[1] - 1).toFixed(1)}" rx="22" ry="9"/>`).join('');
-      const c = document.createElement('button'); c.className = 'collab'; c.type = 'button';
-      c.style.left = ((mid[0] - PJ.X0) / PJ.W * 100 + 6) + '%'; c.style.top = ((mid[1] - PJ.Y0) / PJ.H * 100) + '%';
-      const names = job.bots.length > 2 ? job.bots[0].name + ' + ' + (job.bots.length - 1) + ' more' : job.bots.map(b => b.name).join(' + ');
-      c.innerHTML = BB.duo(job.bots) + `<span><b>${esc(names)}</b> <small>· ${esc(BB.shortTitle(job.title))}</small></span><span class="chev">›</span>`;
-      c.setAttribute('aria-label', 'Shared job ' + job.title + ' by ' + names + '. Open job');
-      c.onclick = () => BB.openInspector && BB.openInspector(job.tasks[0].assignee, { job: job.tasks[0].id });
-      ov.appendChild(c);
-    });
+    /* quiet floor (Dec 3): no collaboration card or path. A shared job lives in the bot panel and in Work. */
+    const cg = $('#collab'); const svg = '';
+    finishedNote(ov, pos, notes);
     if (cg) cg.innerHTML = svg;
     placeTrayCard();
+    saysAll();
   }
   /* design pack v3: meeting room. A real handoff is a new job whose parent was finished by another connected bot
      (api: foreman_handoff / work.handoff creates {parentId, createdBy: sender, assignee: receiver}). First load never replays. */
@@ -394,6 +518,26 @@ function figureSVG(a,opts){opts=opts||{};const e=opts.cast!=null?BB.CAST[opts.ca
       const parent = BB.task(t.parentId);
       BB.handoff(rf, rt, BB.handoffLine(from, to, WHAT[(parent && parent.category) || t.category]), [rf.tp, rt.tp], t.id);
     });
+  }
+  /* one small note on the team when a combined (multi-part) job finishes, until the owner opens it. Clicking it opens Work with that
+     one receipt expanded in its row. It sits by the bot that produced the final answer and steps up past a live handoff bubble. */
+  function finishedNote(ov, pos, notes) {
+    const f = BB.work && BB.work.latestTeamFinish ? BB.work.latestTeamFinish() : null; if (!f || BB.phone()) return;
+    const run = BB.task(f.id), who = (f.final && f.final.bot && BB.agents().find(a => a.name === f.final.bot)) || (run && BB.jobWho ? BB.jobWho(run)[0] : null) || BB.agents()[0];
+    const p = who && pos(who.id); if (!p) return;
+    const title = BB.answerReceipt ? BB.answerReceipt.split(f).title : f.title, short = title.length > 44 ? title.slice(0, 44).replace(/\s+\S*$/, '') + '…' : title;
+    const n = document.createElement('button'); n.type = 'button'; n.className = 'fx fnote';
+    n.innerHTML = `Finished: ${esc(short)}<small>${esc(f.bots.join(' + '))}</small>`; n.setAttribute('aria-label', 'Finished: ' + title + '. Open the answer');
+    n.onclick = e => { e.stopPropagation(); BB.work.openReceipt(f.id, n); };
+    let top = p[1] - 17; const left = p[0] + 1.2;
+    for (let k = 0; k < 6 && notes.some(q => left < q.r + 1 && left + 18 > q.l - 1 && top - 6 < q.b + 1 && top > q.t - 1); k++) top -= 7;
+    n.style.left = left + '%'; n.style.top = Math.max(8, top) + '%'; ov.appendChild(n);
+    /* v4: never sit on a figure. If the note covers any bot, step it up (or down) until it is clear. */
+    const figs = BB.agents().map(a => F[a.id]).filter(r => r && r.x != null).map(r => { const b = r.el.querySelector('.body').getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top - 14, bottom: b.bottom }; });
+    const hitFig = () => { const q = n.getBoundingClientRect(); return figs.some(g => q.left < g.right && q.right > g.left && q.top < g.bottom && q.bottom > g.top); };
+    const base = top;
+    for (let k = 1; k <= 4 && hitFig(); k++) { n.style.top = Math.max(6, base - 6 * k) + '%'; }
+    for (let k = 1; k <= 3 && hitFig(); k++) { n.style.top = (base + 6 * k) + '%'; }
   }
   function placeTrayCard() {
     const card = $('#islcard'); if (!card) return;
@@ -419,7 +563,9 @@ function figureSVG(a,opts){opts=opts||{};const e=opts.cast!=null?BB.CAST[opts.ca
     if (!on) { if (tip.dataset.bot === id) { tip.classList.remove('on'); tip.dataset.bot = ''; } return; }
     if (r.x == null) return;
     hoverRoom = null; BB.$$('#rooms polygon').forEach(x => x.classList.remove('hot'));
-    tip.dataset.bot = id; tip.innerHTML = `${esc(BB.liveLine(a) || BB.statusLine(a))}<small>${esc(a.name)}</small>`;
+    /* one tooltip: name, then the current job; a thin bar only when that job's run has real steps (done of total) */
+    const rt = BB.runningTask(a), pg = rt && window.BBWork ? BBWork.runProgress(BB.tasks(), rt.id) : null;
+    tip.dataset.bot = id; tip.innerHTML = `<b>${esc(a.name)}</b><small>${esc(BB.liveLine(a) || BB.statusLine(a))}${pg ? ' · ' + pg.done + ' of ' + pg.total + ' steps done' : ''}</small>${pg ? `<i class="lprog" aria-hidden="true"><b style="width:${Math.round(pg.done / pg.total * 100)}%"></b></i>` : ''}`;
     tip.style.left = r.x + '%'; tip.style.top = (r.y - 12) + '%'; tip.classList.add('on');
   }
   /* round M: done moment. When a real job flips to done, the tray glows and a soft "Done · title" chip fades in and out
@@ -428,7 +574,7 @@ function figureSVG(a,opts){opts=opts||{};const e=opts.cast!=null?BB.CAST[opts.ca
   function doneMoment() {
     const done = BB.tasks().filter(t => t.status === 'done');
     if (doneSeen === null) { doneSeen = new Set(done.map(t => t.id)); return; }
-    const fresh = done.filter(t => !doneSeen.has(t.id)); done.forEach(t => doneSeen.add(t.id));
+    const fresh = done.filter(t => !doneSeen.has(t.id) && !t.parentId && !t.orchestration); done.forEach(t => doneSeen.add(t.id));
     const t = fresh[fresh.length - 1], ov = $('#ov'); if (!t || !ov || document.hidden) return;
     const tray = $('#tray'); if (tray && !BB.reduced()) { tray.classList.remove('glowing'); void tray.getBBox(); tray.classList.add('glowing'); setTimeout(() => tray.classList.remove('glowing'), 2400); }
     const c = document.createElement('div'); c.className = 'donechip'; c.setAttribute('role', 'status');
