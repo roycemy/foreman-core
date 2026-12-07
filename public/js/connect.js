@@ -38,6 +38,7 @@
   };
 
   function draw() {
+    if (W.step === 2 && W.p === 'custom') return drawAnother();
     if (W.step === 2 && !W.oauth && !W.gateway) return drawPairing();
     if (W.gateway) return drawGateway();
     if (W.step === 0) {
@@ -134,6 +135,51 @@
     box.querySelector('#finishsetup').onclick=()=>accessFinale();
     box.querySelector('#copypairmsg').onclick = () => copy(runnerMessage(), 'Setup copied. The link inside holds a one-time code.', '#pairfallback');
     poll(a => { if (BB.presence(a) === 'connected' && a.lastSeen) { status('connected', '<b>Connected: ' + esc(a.name) + '</b><br>Accepted at ' + esc(new Date(a.lastSeen).toLocaleTimeString()) + '.'); BB.linkWaiting = null; clearInterval(timer); $('#connectionfinish').hidden=false; BB.closeModal(); BB.openInspector(a.id); } });
+  }
+  /* "Another bot": one message a bot reads and self-selects a transport from (browser with a profile, cookieless fetcher, Remote MCP / HTTPS tools,
+     or none). draw() reaches this only after /api/connect created the bot, so the agent id is real. A gateway key and a one-time code are issued
+     before the message is shown. The pairing code rides as ?pair= (never a fragment: some bot browsers drop it); no '#' appears anywhere. */
+  function anotherMessage(masked) {
+    const base = setupOrigin(), id = W.agent && W.agent.id, code = W.pairCode, key = W.customKey;
+    if (!id || !code || !key) return '';
+    const u = base + '/runner?agent=' + encodeURIComponent(id), k = masked ? key.slice(0, 8) + '********' : key;
+    return [
+      'Connect to ' + BRAND.name + '. Use the highest transport you have, and say which one.',
+      'Browser with a persistent profile\nOnce: ' + u + '&pair=' + code + '&poll=120\nEvery check after: ' + u + '&poll=120',
+      'Fetcher that renders pages, keeps no cookies\nEvery check, fresh code each time: ' + u + '&pair=' + code + '&poll=120\nPairs and reports presence in the same open. You will need a code per check \u2014 say so.',
+      'Remote MCP or HTTPS tools\nBase ' + base + '/api/gateway. Header: Authorization: Bearer ' + k + '\nPOST presence every 2 minutes. POST tasks/next to claim. POST tasks/{id}/complete with {result}.',
+      'No transport\nSay so and stop.',
+      'Verified means the status line names you and says presence accepted. Stop on a different bot ID, a rejected code, or rejected authorization. The code is one-use and expires in 5 minutes. Never print the key. Presence only counts while the console is open.'
+    ].join('\n\n');
+  }
+  function drawAnother() {
+    BB.linkWaiting = W.agent.id;
+    const box = shell(`<h3>Connect ${esc(W.agent.name)} with one message.</h3><p>Copy the message and paste it into your bot. It picks the best way it can reach ${esc(BRAND.name)}: a browser with a saved profile, a fetcher that keeps no cookies, Remote MCP or HTTPS tools. If it has none, it says so and stops.</p>
+      <div class="acts" style="justify-content:flex-start"><button class="b ink sm" type="button" id="copyanother" disabled>Copy message</button><button class="b out sm" type="button" id="newcode" disabled>New code</button></div>
+      <p class="meta" id="anothermeta">Preparing the key and a one-time code...</p>
+      <textarea id="anotherpreview" class="in" readonly aria-label="Connection message" style="min-height:300px;margin-top:8px" placeholder="Preparing..."></textarea>
+      <p class="meta">The key is hidden here and included when you copy. A bot that keeps no cookies needs a new code for every check: press New code, then copy again. Each code works once and expires after 5 minutes; a new code retires the old one.${W.reconnect ? ' Reconnecting issues a new key; the old key stops working.' : ''}</p>
+      <p class="meta" style="margin-top:8px">Expected bot: ${esc(W.agent.name)} \u00b7 <code>${esc(W.agent.id)}</code></p><p class="err" id="anothererr" role="alert"></p>
+      <textarea id="anotherfallback" class="in" readonly hidden style="min-height:200px" aria-label="Message to copy"></textarea>
+      <div class="status" id="linkstatus" role="status" aria-live="polite"></div>`);
+    status('waiting', 'Waiting for an accepted connection.');
+    async function issue(rotate) {
+      $('#anothererr').textContent = ''; $('#copyanother').disabled = true; $('#newcode').disabled = true; $('#anothermeta').textContent = 'Preparing the key and a one-time code...';
+      try {
+        if (rotate || !W.customKey) { const k = await BB.api('/api/agents/' + W.agent.id + '/gateway-key', 'POST', {}); if (k.error) throw new Error(k.error); W.customKey = k.key; }
+        const c = await BB.api('/api/agents/' + W.agent.id + '/pairing', 'POST', {}); if (c.error) throw new Error(c.error);
+        W.pairCode = String(c.code).replace(/[- ]/g, ''); W.pairExpiry = c.expiresAt;
+        const shown = anotherMessage(true); if (!shown || /#/.test(shown)) throw new Error('The message could not be prepared. Press New code to try again.');
+        $('#anotherpreview').value = shown;
+        $('#anothermeta').textContent = 'Code works once. Expires at ' + new Date(c.expiresAt).toLocaleTimeString() + '.';
+        $('#copyanother').disabled = false;
+      } catch (e) { $('#anotherpreview').value = ''; $('#anothermeta').textContent = 'Not ready.'; $('#anothererr').textContent = e.message; }
+      $('#newcode').disabled = false;
+    }
+    issue(false);
+    box.querySelector('#newcode').onclick = () => issue(false);
+    box.querySelector('#copyanother').onclick = () => { const m = anotherMessage(false); if (!m) return; copy(m, 'Message copied. It includes a one-time code and the key.', '#anotherfallback'); };
+    poll(a => { if (BB.presence(a) === 'connected' && a.lastSeen) { status('connected', '<b>Connected: ' + esc(a.name) + '</b><br>Accepted at ' + esc(new Date(a.lastSeen).toLocaleTimeString()) + '.'); BB.linkWaiting = null; clearInterval(timer); BB.closeModal(); BB.openInspector(a.id); } });
   }
   /* HTTP gateway: key shown once, setup message never contains it */
   function drawGateway() {
