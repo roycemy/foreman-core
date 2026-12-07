@@ -1,21 +1,36 @@
 /* Honest status line: bot cards (crew roster rows, inspector header, hover tip) */
 .bst{display:flex;align-items:flex-start;gap:10px;font-family:var(--a-font)}
-.bst-dot{width:8px;height:8px;border-radius:50%;margin-top:6px;flex:none;background:var(--a-ink)}
-.bst[data-s=queued] .bst-dot{background:transparent;box-shadow:inset 0 0 0 1.5px var(--a-ink-3)}
-.bst[data-s=reconnect] .bst-dot{background:var(--a-red)}
-.bst[data-s=stalled] .bst-dot{background:var(--a-red);border-radius:1px;transform:rotate(45deg)}
-.bst[data-s=paused] .bst-dot{background:var(--a-ink-3);border-radius:2px;width:8px;height:8px}
-.bst[data-s=working] .bst-dot{animation:bst-pulse 2.4s ease-in-out infinite}
+/* One dot column, five shapes. Every state sits in the same 12px box, flush with the name, and the line text and the reason share one text column (20px in), so nothing is ragged.
+   The shape carries the meaning and colour only adds to it, so it still reads in greyscale.
+   working = filled disc (gently pulses) | queued = ring | connected = ring with a centre dot | offline = ring with a slash | paused = square */
+.bst-dot{position:relative;display:inline-block;flex:none;box-sizing:border-box;width:12px;height:12px;margin:0 8px 0 0;vertical-align:-1px;text-indent:0;color:var(--a-ink)}
+.bst-dot::before,.bst-dot::after{content:"";position:absolute;box-sizing:border-box}
+.bst-dot::before{inset:1px;border-radius:50%;background:currentColor}
+.bst[data-k=queued] .bst-dot{color:var(--a-ink-3)}
+.bst[data-k=queued] .bst-dot::before{inset:0;background:transparent;border:1.5px solid currentColor}
+.bst[data-k=connected] .bst-dot{color:var(--a-ink-2)}
+.bst[data-k=connected] .bst-dot::before{inset:0;background:transparent;border:1.5px solid currentColor}
+.bst[data-k=connected] .bst-dot::after{inset:4px;border-radius:50%;background:currentColor}
+.bst[data-k=offline] .bst-dot{color:var(--a-red)}
+.bst[data-k=offline] .bst-dot::before{inset:0;background:transparent;border:1.5px solid currentColor}
+.bst[data-k=offline] .bst-dot::after{left:5.25px;top:-1px;width:1.5px;height:14px;background:currentColor;transform:rotate(45deg)}
+.bst[data-k=paused] .bst-dot{color:var(--a-ink-3)}
+.bst[data-k=paused] .bst-dot::before{inset:1.5px;border-radius:2px}
+.bst[data-k=working] .bst-dot{animation:bst-pulse 2.4s ease-in-out infinite}
+/* stalled = diamond (a running job with no progress, from the server's stuck flag) */
+.bst[data-k=stalled] .bst-dot{color:var(--a-red)}
+.bst[data-k=stalled] .bst-dot::before{inset:2px;border-radius:1px;transform:rotate(45deg)}
 .bst-t{min-width:0;flex:1}
 .bst-t b{display:block;font-size:var(--a-t-md);line-height:var(--a-lh-md);font-weight:var(--a-w-med);color:var(--a-ink);letter-spacing:var(--a-track)}
 .bst-line{display:block;font-size:var(--a-t-sm);line-height:var(--a-lh-sm);color:var(--a-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bst-why{display:block;font-size:var(--a-t-xs);line-height:var(--a-lh-xs);color:var(--a-ink-3);margin-top:1px}
 .bst[data-s=reconnect] .bst-line{color:var(--a-ink)}
+.bst-line{padding-left:20px;text-indent:-20px}
+.bst-why{padding-left:20px}
 @keyframes bst-pulse{0%,100%{opacity:1}50%{opacity:.35}}
 @media (prefers-reduced-motion:reduce){.bst[data-s=working] .bst-dot{animation:none}}
 @media (max-width:760px){.bst-t b{font-size:15px}.bst-line{font-size:14px;line-height:20px;white-space:normal}.bst-why{font-size:13px;line-height:18px}}
 /* inline form used inside roster rows (.r.bst) and the inspector header */
-.bst .bst-line .bst-dot{display:inline-block;width:7px;height:7px;margin:0 6px 1px 0;vertical-align:middle}
 .roster button.r.bst{align-items:flex-start}
 .roster button.r.bst .av{margin-top:2px}
 /* inspector header: the status takes the free width; on phone 'Edit permissions' drops below so the status never squeezes */
@@ -29,3 +44,4 @@
 .ins-h{flex-wrap:wrap}
 .ins-h .t{flex:1 1 200px;min-width:160px}
 .ins-h .ins-acts{order:5;flex:1 1 100%;display:flex;flex-wrap:wrap;gap:8px}
+.mobile-bot .bst-chip{display:block}.mobile-bot .bst-chip .bst-line{font-size:13px;line-height:18px;color:#5c5c57;white-space:normal}
