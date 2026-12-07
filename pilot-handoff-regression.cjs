@@ -113,7 +113,7 @@ const MOMENTS=[{start:'1:10',end:'1:40',reason:'Clear statement of the cause',ex
   assert.equal((await http('GET','/api/pilots/'+p1.id,{cookie:'ck2'})).code,404,'cross-workspace trial view 404');assert.equal((await http('GET','/api/pilots',{cookie:'ck2'})).j.pilots.length,0);}
  const CAP='1) The hinge sags because the post leans. 2) Brace the post, then rehang. 3) [flagged text not captioned]';
  assert.equal((await B.post('/api/gateway/tasks/'+tgt1+'/complete',{result:CAP})).code,200);
- assert.equal((await B.post('/api/gateway/tasks/'+tgt1+'/complete',{result:'again'})).code,409,'no double completion');
+ {const rp=await B.post('/api/gateway/tasks/'+tgt1+'/complete',{result:'again'});assert.equal(rp.code,200,'replay is answered, not re-completed');assert.equal(rp.j.already_completed,true,'no double completion');}
  v1=await view(p1.id);assert.equal(v1.status,'finished');assert.equal(v1.result,CAP,'the owner sees B\'s result linked to the trial');
  const kinds=v1.receipts.map(x=>x.agentId+':'+x.outcome);
  for(const k of [A.id+':read',A.id+':proposed',A.id+':completed',B.id+':delivered',B.id+':completed'])assert.equal(kinds.filter(x=>x===k).length,1,'one receipt '+k+' in '+kinds.join(','));

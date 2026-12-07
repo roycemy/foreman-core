@@ -11,7 +11,7 @@
 // - /hq surfaces needs-attention jobs as a needs-you card.
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const src=fs.readFileSync(require('path').join(__dirname,'api/index.js'),'utf8')+'\nmodule.exports.t={claimTask,completeTask,event,listTasks,leaseRequeueOrphanedTasks,setJ,getJ,r,fullState,CLAIM_LEASE_MS,CLAIM_ATTEMPT_MAX};';
-const ctx={require,module:{exports:{}},process:{env:{ALTER_CLAIM_LEASE_MS:'60000'}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,ctx);const f=ctx.module.exports.t;
+const ctx={require,module:{exports:{}},process:{env:{ALTER_CLAIM_LEASE_MS:'60000'}},global:{},console,fetch:()=>{throw Error('NO NETWORK')},setTimeout,clearTimeout,URL,AbortSignal};vm.runInNewContext(src,Object.assign(ctx,{__alterTestEvidenceOff:true}));const f=ctx.module.exports.t;
 const ago=m=>new Date(Date.now()-m*60000).toISOString();
 const ageClaim=t=>{const old=ago(5);t.claimedAt=old;t.startedAt=old;t.progressAt=old;return t;};
 const mkTask=async(id,assignee)=>{await f.setJ('fm:task:'+id,{id,title:'Job '+id,status:'queued',assignee,createdBy:'owner',createdAt:ago(10)});await f.r(['LPUSH','fm:tasklist',id]);};

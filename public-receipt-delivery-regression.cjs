@@ -8,7 +8,7 @@ const R={mode:'ok',n:0};const res=(s,j)=>({ok:s>=200&&s<300,status:s,json:async(
 async function fakeFetch(url,o={}){const u=new URL(url);if(u.hostname!=='api.resend.com')throw Error('NO NETWORK: '+url);if(!(o.headers||{})['idempotency-key'])return res(200,{id:'wake'});
  if(R.mode==='422')return res(422,{message:'Invalid'});R.n++;return res(200,{id:'em_pub_'+R.n});}
 const env={RESEND_API_KEY:'re_test_fixture',WAKE_EMAIL_FROM:'Alter <alerts@alter.example>',ALTER_EMAIL_ALLOWED_TO:'owner@example.com'};
-const ctx={require,module:{exports:{}},process:{env},global:{},console,fetch:fakeFetch,setTimeout,clearTimeout,URL,AbortSignal,Buffer};vm.runInNewContext(src,ctx);const f=ctx.module.exports.t;
+const ctx={require,module:{exports:{}},process:{env},global:{},console,fetch:fakeFetch,setTimeout,clearTimeout,URL,AbortSignal,Buffer};vm.runInNewContext(src,Object.assign(ctx,{__alterTestEvidenceOff:true}));const f=ctx.module.exports.t;
 const H={host:'localhost',origin:'http://localhost'};
 async function call(method,p,body,agent){let out;const r={status(n){this.code=n;return this},json(j){out={code:this.code||200,j};return out},setHeader(){},end(){out={code:this.code||204};return out}};await f.routes({method,headers:H,url:'/api'+p,gatewayKeyAuth:!!agent},r,p.split('?')[0],body||{},agent||null);return out;}
 const SUBJECT='Quarterly numbers for Dana',RECIPIENT='owner@example.com';
