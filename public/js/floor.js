@@ -437,6 +437,8 @@ function figureSVG(a,opts){opts=opts||{};const e=opts.cast!=null?BB.CAST[opts.ca
     const tp = BB.phone() ? null : teamPartOf(a);
     if (!tp || interrupted(a)) { if (el) el.remove(); return null; }
     const l = lineFor(a, tp, sayTick());
+    /* a generic line says the bot is working: only when its own part is running and the bot is live. Queued, asleep, dark or quiet bots get no invented activity. */
+    if (!l.real && (tp.part.status !== 'running' || ['dark', 'late', 'msg', 'quiet', 'blocked'].includes(BB.botState(a).kind) || BB.wentDark(a))) { if (el) el.remove(); return null; }
     if (!el) { el = document.createElement('div'); el.className = 'say'; el.setAttribute('aria-hidden', 'true'); r.el.appendChild(el); }
     if (el.dataset.text !== l.text) { el.dataset.text = l.text; el.textContent = l.text; el.dataset.real = String(l.real); el.classList.remove('swap'); void el.offsetWidth; if (!BB.reduced()) el.classList.add('swap'); }
     el.style.setProperty('--up', '0px'); el.hidden = false;
