@@ -56,3 +56,7 @@ body:has(.tour) .a-corner .rcf-slot{visibility:hidden;height:0;overflow:hidden}
 }
 /* Reconnect card and Inbox already own this status; avoid a duplicate top banner. */
 .dark-bar{display:none!important}
+/* The crew pill wraps inside its column instead of running under the type box (Royce, Dec 8). Layout only. */
+.a-corner .crew{white-space:normal;min-width:0}
+.a-corner .crew p{min-width:0;overflow-wrap:anywhere}
+@media (min-width:941px) and (max-width:1180px){.a-corner{width:min(270px,calc(50vw - 250px))}}
