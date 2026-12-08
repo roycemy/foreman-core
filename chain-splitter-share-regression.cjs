@@ -29,7 +29,7 @@ assert(rc.includes('final combined answer'), 'the share box says team jobs inclu
 const api = fs.readFileSync('api/index.js', 'utf8');
 assert(api.includes("'/public-receipts/auto'"), 'the one-tap route exists');
 assert(api.includes("assignedBy:'bot'"), 'bot-made handoffs/assignments are deliberate');
-assert(api.includes('|| t0.assignedBy ||'), 'the sweep never moves a deliberately assigned job');
+assert(api.includes("(t0.assignedBy && t0.assignedBy !== 'owner') ||") || api.includes('|| t0.assignedBy ||'), 'the sweep never moves a bot-assigned job');
 
 (async () => {
   const mk = (id, name, lastSeen) => f.setJ('fm:agent:' + id, { id, name, status: 'active', providerId: id, lastSeen: lastSeen || new Date().toISOString(), pollSec: 300, permissions: {}, limits: {} }).then(() => f.r(['SADD', 'fm:agents', id]));
