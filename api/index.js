@@ -2284,11 +2284,15 @@ async function mcpCall(agent, name, args) {
   else if (name === 'foreman_complete_task') out = (await completeTask(agent, (args || {}).task_id, args || {})).body;
   else if(name==='foreman_notifications')out=(await notifications(agent,(args||{}).after)).body;
   else if (name === 'foreman_check_request') { const q = await getJ('fm:req:' + (args || {}).request_id); out = q && q.agentId === agent.id ? pub(q) : { error: 'not found' }; }
+  /* A connected bot only learns about queued work when it calls us. Any tool result that is not itself a queue read carries the queued count, so a chat client that is mid-session sees waiting work. Read-only: never claims. */
+  if(out&&typeof out==='object'&&!Array.isArray(out)&&out.queued_for_you===undefined&&!MCP_QUEUE_EXEMPT.has(name)&&agent.status==='active'){try{const g=await queueGuidance(agent);if(g){out.queued_for_you=g.queued_for_you;out.next=out.next||g.next;}}catch{}}
   return { isError: ['blocked', 'failed'].includes(out && out.status), content: [{ type: 'text', text: JSON.stringify(out) }] };
 }
+const MCP_QUEUE_EXEMPT=new Set(['foreman_next_task','foreman_queue_probe','foreman_complete_task','foreman_presence']);
+const MCP_INSTRUCTIONS='Alter is a work queue. It cannot start you: it has no way to push into a chat session, so jobs only move when you ask. At the start of every session, and again whenever the owner says to check Alter, call foreman_queue_probe. If queued_for_you is above zero, call foreman_next_task, do the job, finish it with foreman_complete_task, then probe again until the queue is empty. Do not wait to be asked about each job: jobs in your queue are already assigned to you. If you can run on a schedule or routine, run foreman_queue_probe on it; that is the only way queued work starts without the owner prompting you.';
 async function mcpHandle(agent, m) {
   const ok = result => ({ jsonrpc: '2.0', id: m.id, result });
-  if (m.method === 'initialize') {await touchAgent(agent);await event(agent.id,'interaction','MCP client connected',{kind:'INTERACTION',source:'mcp'});return ok({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'foreman', version: '9.0.0' } });}
+  if (m.method === 'initialize') {await touchAgent(agent);await event(agent.id,'interaction','MCP client connected',{kind:'INTERACTION',source:'mcp'});return ok({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'foreman', version: '9.0.0' }, instructions: MCP_INSTRUCTIONS });}
   if (m.method === 'tools/list') return ok({ tools: MCP_TOOLS.map(({ action, ...t }) => t) });
   if (m.method === 'tools/call') return ok(await mcpCall(agent, m.params && m.params.name, m.params && m.params.arguments));
   if (m.method === 'ping') return ok({});
