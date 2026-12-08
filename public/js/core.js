@@ -388,7 +388,7 @@
     /* a queued job waiting on a poller or Muse that missed two of its own check-in beats: name the job, offer the wake path */
     BB.tasks().filter(t => t.status === 'queued' && t.assignee).forEach(t => {
       const a = BB.agent(t.assignee);
-      if (a && !a.hosted && BB.wentDark(a) && !BB.goneDark(a)) items.push({ type: 'asleep', id: 'asleep:' + t.id, at: t.assignedAt || t.createdAt, a, t });
+      if (a && !a.hosted && BB.wentDark(a) && !BB.goneDark(a) && !BB.runningTask(a)) items.push({ type: 'asleep', id: 'asleep:' + t.id, at: t.assignedAt || t.createdAt, a, t });
     });
     BB.tasks().forEach(t => { const b = BB.budgetBlock(t); if (b) items.push({ type: 'budget', id: 'budget:' + t.id + ':' + b.id, at: b.at, a: BB.agent(t.assignee), t, r: b }); });
     BB.tasks().filter(t => t.status === 'queued' && !t.assignee).forEach(t => items.push({ type: 'unassigned', id: 'task:' + t.id, at: t.createdAt, t }));
