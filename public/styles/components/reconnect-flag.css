@@ -60,3 +60,6 @@ body:has(.tour) .a-corner .rcf-slot{visibility:hidden;height:0;overflow:hidden}
 .a-corner .crew{white-space:normal;min-width:0}
 .a-corner .crew p{min-width:0;overflow-wrap:anywhere}
 @media (min-width:941px) and (max-width:1180px){.a-corner{width:min(270px,calc(50vw - 250px))}}
+/* The crew pill is one line: avatars only. The "finished N jobs" line stays for screen readers and the tooltip (Royce, Dec 8). */
+.crew p[data-crew-fin]{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+@media (min-width:761px){.a-corner .crew:has(p[data-crew-fin]){width:auto;max-width:100%}}
