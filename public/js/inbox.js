@@ -21,6 +21,7 @@
     if (t.status === 'queued') {
       const qa = t.assignee && BB.agent(t.assignee);
       if (t.needsManualRun || (qa && qa.wake && qa.wake.channel === 'email' && qa.wake.verified === false)) return { cls: 'need', word: 'Needs a manual run' };
+      if (qa && !qa.hosted && qa.providerId !== 'instinct' && BB.now() - Date.parse(t.assignedAt || t.createdAt) > 5 * 60000 && !BB.runningTask(qa)) return { cls: 'need', word: 'Needs a manual run' };
       return { cls: 'q', word: 'Queued' };
     }
     if(t.status==='waiting')return {cls:'q',word:'Waiting for previous part'};
