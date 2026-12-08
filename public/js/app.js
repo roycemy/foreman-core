@@ -186,7 +186,7 @@
     const fin = BB.finishedToday();
     const finLine = fin.done > 0 ? `Your team finished ${fin.done} ${fin.done === 1 ? 'job' : 'jobs'} today.${fin.bad > 0 ? ` ${fin.bad} didn't finish.` : ''}` : (fin.bad > 0 ? `${fin.bad} ${fin.bad === 1 ? 'job' : 'jobs'} didn't finish today.` : '');
     crew.innerHTML = `<span class="stack">${as.slice(0, 5).map((a, i) => BB.av(a, '', BB.glyph(a, -(i * .37)))).join('')}</span>` + (finLine ? `<p data-crew-fin><b>${esc(finLine)}</b></p>` : `<p><b>${esc(sum.count)}</b> · ${esc(sum.parts.join(' · '))}</p>`);
-    crew.setAttribute('aria-label', sum.text + '. Open crew');
+    crew.setAttribute('aria-label', (finLine ? finLine + ' ' : '') + sum.text + '. Open crew'); crew.title = finLine || sum.text; /* the finished line lives in the tooltip and label; the pill itself is avatars only (Royce, Dec 8) */
     if (roster.classList.contains('on')) paintRoster();
   }
   function paintRoster() {
