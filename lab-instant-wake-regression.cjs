@@ -44,5 +44,22 @@ const t={id:'task_example',title:'Lab wake test '+trial,assignee:bot,createdBy:'
  assert.equal(payload.subject,'Alter Lab: Grok wake test '+trial);
  assert.deepEqual(payload.to,['grok@example.net']);
  assert(!opts.body.includes(t.id));assert.equal(events[0][3].channel,'email');
- console.log('PASS: opt-in Lab webhook and email are gated and one-shot');
+ env.ALTER_LAB_WAKE_CHANNEL='cursor-webhook';
+ env.ALTER_LAB_WAKE_CURSOR_TOKEN='mock-only-long-enough';
+ const cursorTask={...t,id:'task_fade01',brief:'private fixture prompt'};
+ keys.clear(); requests=[]; events=[];
+ for (const url of ['https://api2.cursor.sh.example.test/hook','http://api2.cursor.sh/hook','https://api2.cursor.sh:8443/hook','https://x:pass@api2.cursor.sh/hook']){
+   env.ALTER_LAB_WAKE_CURSOR_URL=url;
+   assert.equal((await run(a,cursorTask)).skipped,'lab_cursor_webhook_not_configured');
+ }
+ env.ALTER_LAB_WAKE_CURSOR_URL='https://api2.cursor.sh/mock-hook';
+ assert.equal((await run(a,{...cursorTask,id:'task_example'})).skipped,'lab_cursor_webhook_not_configured');
+ assert.equal(requests.length,0);
+ const cs=await Promise.all([run(a,cursorTask),run(a,cursorTask)]);
+ assert.equal(cs.filter(x=>x.sent).length,1);
+ const [ch, options]=requests[0];
+ assert.equal(ch,'https://api2.cursor.sh/mock-hook');
+ assert.equal(options.redirect,'error');
+ assert.deepEqual(JSON.parse(options.body),{event:'alter.job.waiting',taskId:cursorTask.id,botId:bot});
+ console.log('PASS: one-shot Lab wake by email, signed webhook, and exact-host Cursor webhook');
 })().catch(e=>{console.error(e);process.exitCode=1});

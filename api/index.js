@@ -499,7 +499,7 @@ async function maybeWakeLabFixture(a,t) {
       t.assignee!==botId || t.createdBy!=='owner' || t.parentId || t.status!=='queued' ||
       t.title!=='Lab wake test '+trial || await r(['GET','fm:kill'])) return {skipped:'lab_out_of_scope'};
   const mode=process.env.ALTER_LAB_WAKE_CHANNEL || 'webhook';
-  if(mode!=='webhook'&&mode!=='email') return {skipped:'lab_invalid_channel'};
+  if(mode!=='webhook'&&mode!=='email'&&mode!=='cursor-webhook') return {skipped:'lab_invalid_channel'};
   let send;
   if(mode==='email'){
     const from=String(process.env.ALTER_LAB_WAKE_MAIL_FROM||'').trim().toLowerCase();
@@ -508,6 +508,15 @@ async function maybeWakeLabFixture(a,t) {
     const addr=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
     if(!token||!addr.test(from)||!addr.test(to)||from===to) return {skipped:'lab_email_not_configured'};
     send=()=>fetch('https://api.resend.com/emails',{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),headers:{authorization:'Bearer '+token,'content-type':'application/json','idempotency-key':'alter-lab:'+botId+':'+trial},body:JSON.stringify({from,to:[to],subject:'Alter Lab: Grok wake test '+trial,text:'Alter Lab wake signal only. No job details.'})});
+  }else if(mode==='cursor-webhook'){
+    let target;
+    const token=String(process.env.ALTER_LAB_WAKE_CURSOR_TOKEN||'');
+    try { target=new URL(process.env.ALTER_LAB_WAKE_CURSOR_URL||''); } catch { return {skipped:'lab_cursor_webhook_not_configured'}; }
+    if(target.origin!=='https://api2.cursor.sh'||target.username||target.password||target.hash||
+       !/^[\x21-\x7e]{16,512}$/.test(token)||!/^task_[a-f0-9]+$/.test(t.id))return {skipped:'lab_cursor_webhook_not_configured'};
+    send=()=>fetch(target.href,{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
+      headers:{authorization:'Bearer '+token,'content-type':'application/json','webhook-id':'msg_lab_'+trial},
+      body:JSON.stringify({event:'alter.job.waiting',taskId:t.id,botId})});
   }else{
     const w=a.wake;
     let target;

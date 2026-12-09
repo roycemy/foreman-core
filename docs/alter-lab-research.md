@@ -41,3 +41,9 @@ On the isolated Lab preview only, configure `ALTER_LAB_WAKE_BOT_ID` to the exact
 Set `ALTER_LAB_WAKE_CHANNEL=email` with `ALTER_LAB_WAKE_MAIL_FROM`, `ALTER_LAB_WAKE_MAIL_TO`, and a dedicated sending-only `ALTER_LAB_WAKE_MAIL_KEY` restricted to the verified sender domain, all in this Lab Preview only. Leave normal production email variables unset. The owner should explicitly approve the exact from/to pair. The Grok Lab routine must use the same inbox, trusted sender and exact subject `Alter Lab: Grok wake test <nonce>`; it must not change or reuse the production routine. Confirm its browser can independently access Lab with saved Lab authorization. The email is a signal only, not a source of instructions.
 
 Use the same paired bot ID, exact owner-created root job title and single-use trial described above. Track mail provider acceptance, Grok routine start, Lab claim, and receipt separately. No paging, retries or timer are added. Remove Lab wake variables and pause the Lab routine after the run. Keep other outbound actions disabled.
+
+#### Grok direct HTTPS wake (one trial only)
+
+The `cursor-webhook` channel is an isolated Lab Preview opt-in. Configure `ALTER_LAB_WAKE_CURSOR_URL` (exact official HTTPS origin `api2.cursor.sh`) and `ALTER_LAB_WAKE_CURSOR_TOKEN` as branch-specific secrets, together with the designated bot and a fresh one-shot trial. This does not add the hostname to the general Alter connector or change existing wake settings. The payload carries only event type, exact job ID, and assigned bot ID. It does not carry a key for Alter, instructions, or a job brief.
+
+Do not enable the routine until approved machine access to the isolated project and its exact-job auth are configured. The routine must confirm the claim response matches both IDs before using or completing any result. Never put credentials in the URL, task payload, or chat. Time submission, provider routine start and Alter claim separately.
