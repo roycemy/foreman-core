@@ -489,6 +489,57 @@ async function flushDueWakes() {
   return { sent, pending };
 }
 
+function labFastGrantConfig() {
+  const hash=String(process.env.ALTER_LAB_FAST_GRANT_SHA256||''), until=Number(process.env.ALTER_LAB_FAST_GRANT_UNTIL_MS), now=Date.now();
+  return /^[a-f0-9]{64}$/.test(hash)&&Number.isSafeInteger(until)&&until>now&&until-now<=30*60*1000 ? {hash,until} : null;
+}
+async function labFastJob(req,res,path,body) {
+  res.setHeader('Cache-Control','no-store');
+  const reply=(status,data)=>res.status(status).json(data);
+  const hit=path.match(/^\/lab-fast-wake\/(task_[a-f0-9]+)\/(claim|complete)$/);
+  const cfg=labResearchEnabled()&&process.env.ALTER_LAB_WAKE_CHANNEL==='cursor-webhook'&&labFastGrantConfig();
+  if(!cfg||!hit)return reply(404,{error:'not_found'});
+  if(req.method!=='POST')return reply(405,{error:'use_post'});
+  const bearer=String(req.headers.authorization||'').match(/^Bearer (labfast_[a-f0-9]{64})$/);
+  if(!bearer||!crypto.timingSafeEqual(Buffer.from(sha(bearer[1]),'hex'),Buffer.from(cfg.hash,'hex')))return reply(401,{error:'unauthorized'});
+  const bot=String(process.env.ALTER_LAB_WAKE_BOT_ID||''), trial=String(process.env.ALTER_LAB_WAKE_TRIAL||'');
+  if(!/^agent_[a-f0-9]+$/.test(bot)||!/^[a-f0-9]{16,40}$/.test(trial))return reply(404,{error:'not_found'});
+  const [_,id,op]=hit;
+  const g=await getJ('gl:labWakeOnce:'+bot+':'+trial);
+  if(!g||g.id!==id||g.bot!==bot||g.grant!==cfg.hash||g.until!==cfg.until||typeof g.ws!=='string'||!g.ws||g.ws==='legacy')return reply(404,{error:'not_found'});
+  return als.run({ws:g.ws},async()=>{
+    if(Date.now()>=g.until)return reply(401,{error:'expired'});
+    const agent=await getJ('fm:agent:'+bot),task=await getJ('fm:task:'+id);
+    if(!agent||agent.id!==bot||agent.providerId!=='grok'||agent.status!=='active'||agent.paused||agent.hosted||
+       (agent.oauthEpoch||0)!==g.epoch||await r(['GET','fm:kill'])||!task||task.id!==id||task.assignee!==bot||
+       task.createdBy!=='owner'||task.parentId||task.orchestration||task.title!=='Lab wake test '+trial)return reply(404,{error:'not_found'});
+    if(op==='claim'){
+      const t=await withJobLock(id,async()=>{
+        const key='fm:task:'+id, raw=await r(['GET',key]), live=raw&&JSON.parse(raw);
+        if(!live||live.assignee!==bot||live.title!=='Lab wake test '+trial||Date.now()>=g.until)return null;
+        if(live.status==='running')return live.claimToken?live:null;
+        if(live.status!=='queued'||(await listTasks()).some(other=>other.id!==id&&other.assignee===bot&&other.status==='running'))return null;
+        const at=now(), next={...live,status:'running',startedAt:at,progressAt:at,claimedAt:at,claimAttempts:(live.claimAttempts||0)+1,claimToken:crypto.randomBytes(8).toString('hex')};
+        if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return null;
+        await event(bot,'task_started','Started: '+live.title,{kind:'TASK_STARTED',taskId:id,noProgress:true,channel:'cursor-webhook'});
+        return next;
+      });
+      if(!t||t.id!==id||t.assignee!==bot)return reply(409,{error:'exact_job_not_available'});
+      return reply(200,{taskId:id,botId:bot,claimToken:t.claimToken,startedAt:t.startedAt,status:t.status});
+    }
+    const result='Alter Lab fast wake completed.';
+    if(typeof body.claimToken!=='string'||!body.claimToken||body.result!==result)return reply(400,{error:'invalid_completion'});
+    const out=await withJobLock(id,async()=>{
+      const live=await getJ('fm:task:'+id);
+      if(!live||live.assignee!==bot||live.status!=='running'||live.claimToken!==body.claimToken||Date.now()>=g.until)
+        return {status:409,body:{error:'exact_claim_not_available'}};
+      return completeTaskUnlocked(agent,id,{result,claimToken:body.claimToken});
+    });
+    if(out.status!==200)return reply(out.status,{error:out.body?.error||'completion_rejected'});
+    return reply(200,{taskId:id,botId:bot,status:'done'});
+  });
+}
+
 // Opt-in, one-shot research wake. Never use production defaults or send the job brief.
 async function maybeWakeLabFixture(a,t) {
   if (!labResearchEnabled() || !a || !t) return {skipped:'lab_disabled'};
@@ -500,7 +551,7 @@ async function maybeWakeLabFixture(a,t) {
       t.title!=='Lab wake test '+trial || await r(['GET','fm:kill'])) return {skipped:'lab_out_of_scope'};
   const mode=process.env.ALTER_LAB_WAKE_CHANNEL || 'webhook';
   if(mode!=='webhook'&&mode!=='email'&&mode!=='cursor-webhook') return {skipped:'lab_invalid_channel'};
-  let send;
+  let send, once='1';
   if(mode==='email'){
     const from=String(process.env.ALTER_LAB_WAKE_MAIL_FROM||'').trim().toLowerCase();
     const to=String(process.env.ALTER_LAB_WAKE_MAIL_TO||'').trim().toLowerCase();
@@ -510,6 +561,9 @@ async function maybeWakeLabFixture(a,t) {
     send=()=>fetch('https://api.resend.com/emails',{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),headers:{authorization:'Bearer '+token,'content-type':'application/json','idempotency-key':'alter-lab:'+botId+':'+trial},body:JSON.stringify({from,to:[to],subject:'Alter Lab: Grok wake test '+trial,text:'Alter Lab wake signal only. No job details.'})});
   }else if(mode==='cursor-webhook'){
     let target;
+    const grant=labFastGrantConfig();
+    if(!grant||wsId()==='legacy')return {skipped:'lab_fast_grant_unavailable'};
+    once=JSON.stringify({ws:wsId(),id:t.id,bot:botId,grant:grant.hash,until:grant.until,epoch:a.oauthEpoch||0});
     const token=String(process.env.ALTER_LAB_WAKE_CURSOR_TOKEN||'');
     try { target=new URL(process.env.ALTER_LAB_WAKE_CURSOR_URL||''); } catch { return {skipped:'lab_cursor_webhook_not_configured'}; }
     if(target.origin!=='https://api2.cursor.sh'||target.username||target.password||target.hash||
@@ -525,7 +579,7 @@ async function maybeWakeLabFixture(a,t) {
         !/(^|\.)(x\.ai|grok\.com)$/.test(target.hostname) || !wakeHasSecret(w)) return {skipped:'lab_no_webhook'};
     send=()=>postSignedPing(w,'lab_'+trial);
   }
-  if (!await r(['SET','gl:labWakeOnce:'+botId+':'+trial,'1','NX'])) return {skipped:'lab_trial_used'};
+  if (!await r(['SET','gl:labWakeOnce:'+botId+':'+trial,once,'NX'])) return {skipped:'lab_trial_used'};
   let ok=false, status=null;
   try { const res=await send(); status=res.status; ok=res.ok; } catch {}
   await event(a.id,ok?'wake_sent':'wake_failed',ok?'Lab wake accepted':'Lab wake not accepted'+(status?' (HTTP '+status+')':''),{kind:'WAKE',presenceOnly:true,taskId:t.id,channel:mode});
@@ -2914,6 +2968,7 @@ if(path==='/authorization/demo'&&req.method==='GET'){res.setHeader('Cache-Contro
     if((path==='/i.html'||path==='/i')&&req.method==='GET'){const code=new URL(req.url,'https://invite.invalid').searchParams.get('code');return await invitePage(req,res,'/invite-page/'+(code||''));}
     if(path.startsWith('/invite/')||path.startsWith('/invites/'))return await inviteFlow(req,res,path,body);
     if(path.startsWith('/oauth/')||path.startsWith('/.well-known/'))return await oauthRoutes(req,res,path,body);
+    if(path.startsWith('/lab-fast-wake/'))return await labFastJob(req,res,path,body);
     if(path.startsWith('/runner/'))return await runnerRoutes(req,res,path,body);
     if(path.startsWith('/pair/')||path==='/link/call')return await botLinkBotRoutes(req,res,path,body);
     if(path==='/pairing/redeem'&&req.method==='POST'){res.setHeader('Cache-Control','no-store');if(req.headers.origin!==OAUTH_ORIGIN&&req.headers.origin!=='https://'+req.headers.host)return res.status(403).json({error:'origin'});const o=await redeemPairing(body,String(req.headers['x-forwarded-for']||req.socket?.remoteAddress||'unknown').split(',')[0]);if(o.status===200&&body.persistent===true){const ws=await r(['GET','gl:key:'+sha(o.body.key)]);const out=await startRunnerSession(res,ws,o.body.agent.id,o.body.key);return res.status(200).json(out);}return res.status(o.status).json(o.body);}

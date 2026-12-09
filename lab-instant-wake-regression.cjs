@@ -8,7 +8,7 @@ const end=source.indexOf('async function maybeWakeBot(',start);
 assert(start>=0&&end>start);
 let enabled=true, killed=false, requests=[], events=[], keys=new Set();
 const bot='agent_77a54af905', trial='abcde0123456789f';
-const context={URL,AbortSignal,fetch:async (url,opts)=>(requests.push([url,opts]),{status:200,ok:true}),process:{env:{ALTER_LAB_WAKE_BOT_ID:bot,ALTER_LAB_WAKE_TRIAL:trial}},
+const context={URL,AbortSignal,wsId:()=> 'test_workspace',labFastGrantConfig:()=>({hash:'a'.repeat(64),until:Date.now()+60000}),fetch:async (url,opts)=>(requests.push([url,opts]),{status:200,ok:true}),process:{env:{ALTER_LAB_WAKE_BOT_ID:bot,ALTER_LAB_WAKE_TRIAL:trial}},
   labResearchEnabled:()=>enabled,wakeHasSecret:w=>!!w.secretEnc,
   r:async ([command,key])=>command==='GET'?killed:(!keys.has(key)&&(keys.add(key),true)),
   postSignedPing:async (w,id)=>(requests.push([w.target,id]),{status:202,ok:true}),
