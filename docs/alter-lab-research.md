@@ -1,0 +1,31 @@
+# Alter Lab: research preview
+
+This is a preview-only extension of Alter's existing queue and gateway. It does not connect providers, send outbound notifications, or launch jobs from CI. The tests use scripted HTTP clients and fake storage; they do not establish that any real bot participated.
+
+## Prerequisites and first run
+
+1. Leave branch auto-deploy disabled. Use the existing preview-isolation preflight with the branch-scoped Preview configuration and Production configuration. Use a dedicated store, owner account, and QA/bot credentials. Never send the exports or secrets to another person or put them in a transcript.
+2. Set Preview-only **ALTER_LAB_RESEARCH=1** and **ALTER_LAB_STORE_HOST** to the isolated store's effective REST hostname. Set a Lab-only **ALTER_QA_KEY**. Remove outbound settings and verify the preflight. Do not use personal Muse or production bot credentials. No provider spend or paid run without approval.
+3. Deploy only as a preview after the preflight passes. Verify the revision and the isolated runtime store, and that the preview owner sees a fresh roster, not production bots. Establish one preview owner account and pair fresh real bot identities via the existing runner or gateway. Open pull-only turns manually; do not relay bot messages or results.
+4. Supply the exact preview origin and commit to the study runner (including Lab-only QA key and **LAB_PREFLIGHT=PASS**). The runner verifies that the research endpoint confirms the runtime gate and exact preview SHA before filing a job. This is additional evidence, not a substitute for preflight. Review and revoke or rotate any credential previously exposed.
+
+~~~sh
+node qa/lab-study.cjs --condition solo --bot "Lab Grok" --deadline-s 180 --out /tmp/alter-lab-solo
+node qa/lab-study.cjs --condition independent --bot "Lab Grok" --peer "Lab Dot" --deadline-s 180 --out /tmp/alter-lab-independent
+node qa/lab-study.cjs --condition collaborative --exchange ask --bot "Lab Grok" --peer "Lab Dot" --deadline-s 180 --out /tmp/alter-lab-ask
+node qa/lab-study.cjs --condition collaborative --exchange delegate --bot "Lab Grok" --peer "Lab Dot" --deadline-s 180 --out /tmp/alter-lab-delegate
+node qa/lab-study.cjs --out /tmp/alter-lab-ask --verdict accept --score 4 --note "Both prices and billing caveat were correct."
+~~~
+
+These commands file one or two explicitly assigned jobs. Select bots with proven preview transport, different reported providers, and permission for the existing handoff. No child-of-child handoffs. A resumed lead reads the child's result through the normal task endpoint and finishes its own root. Opening a turn is a manual start, not an autonomous wake. The Lab's local deadline stops observation; it does not automatically cancel a queued job, so inspect/stop late work in the preview before starting another case.
+
+## Export and study design
+
+- **run.json:** fixture and hash, deployment SHA, run condition, bot IDs/provider, roots, wall-clock time to root completion, observed status, output and explicitly unknown usage/model values. A returned child and use of its output are different claims.
+- **events.jsonl:** timestamped Alter events and separately labeled task-record evidence. Includes actual retained, scoped child messages/context/results, with parent IDs. The server exposes a recent 300-event window; the runner polls and deduplicates. Treat missing events outside this window as missing evidence, not as proof that a bot did nothing.
+- **evaluations.jsonl:** append-only human verdict and score, joined on run ID. Use redacted fixture outputs and blind IDs for an independent reviewer. Keep the working exports private; review/redact before sharing and never commit real run logs.
+
+First verify one ask, then one delegation, then reverse the pairing. Keep the number of paid/provider runs small. Simulate missed claims, late replies, quota exhaustion, and duplicated work without spending real quota. For the matched evaluation, randomize run order and use identical input, deadline, and rubric. The independent condition returns two separate held outputs; use the same documented, provider-blind synthesis rule across conditions before claiming any quality comparison. Record manual turn openings and nudges; the runner does not count them automatically. Measure factual accuracy, completeness, and usefulness separately, with 0–5 overall scores and a predeclared deadline. Compare quota-limit handoff with a manual paste using an injected limit, not actual quota exhaustion. Native provider actions/usage outside Alter are not controlled by this system. Unknown provider usage stays unknown. Do not claim a production win from local tests or one live example.
+
+Offline check: **node qa/lab-study.test.cjs**.
+

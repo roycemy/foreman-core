@@ -51,6 +51,16 @@ const nsKey = k => { const w = wsId(); return (typeof k === 'string' && k.starts
 // ---------- storage (Upstash/Vercel KV REST; memory fallback for local dev only) ----------
 const URL_ = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
 const TOK = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+// Lab instrumentation is Preview-only and pins the *effective* runtime store to an owner-configured Lab host.
+function labResearchEnabled(){
+  if(process.env.VERCEL_ENV!=='preview'||process.env.ALTER_LAB_RESEARCH!=='1'||!TOK)return false;
+  if(Object.keys(process.env).some(k=>process.env[k]&&(/^(WAKE_|ALTER_MODEL_)/.test(k)||['RESEND_API_KEY','CRON_SECRET','ALTER_EMAIL_ALLOWED_TO','STRIPE_SECRET_KEY'].includes(k))))return false;
+  const expected=String(process.env.ALTER_LAB_STORE_HOST||'').trim().toLowerCase();
+  try{const configured=new URL(URL_);return !!expected&&configured.protocol==='https:'&&configured.host.toLowerCase()===expected;}catch{return false;}
+}
+const labResearchRequested=()=>process.env.VERCEL_ENV==='preview'&&process.env.ALTER_LAB_RESEARCH==='1';
+const researchRoot=t=>!!t&&!t.parentId&&/^QA Lab lab[0-9a-f]{14,40}:/i.test(t.title||'');
+const researchFields=t=>({id:t.id,title:t.title,assignee:t.assignee||null,createdBy:t.createdBy||null,clientRef:t.clientRef||null,parentId:t.parentId||null,childId:t.childId||null,status:t.status,createdAt:t.createdAt,assignedAt:t.assignedAt||null,startedAt:t.startedAt||null,finishedAt:t.finishedAt||null,result:t.result||null,resultTruncated:!!t.resultTruncated,brief:t.brief||'',context:t.context||'',modelCostUsd:t.modelCostUsd??null,modelCostSource:t.modelCostSource||null});
 const mem = global.__mem || (global.__mem = { kv: new Map(), lists: new Map() });
 let storeQuotaUntil = 0;
 const storeQuotaError = () => Object.assign(new Error('Database monthly command allowance exhausted. Service paused; no data was changed.'), {code:'store_quota'});
@@ -480,6 +490,7 @@ async function flushDueWakes() {
 }
 
 async function maybeWakeBot(a, jobId, opts) {
+  if(labResearchRequested())return false;
   const eventId = opts && opts.eventId;
   if (!a || a.status !== 'active' || a.paused || a.hosted) return { skipped: 'bot_unavailable' };
   if (await r(['GET', 'fm:kill'])) return { skipped: 'killed' }; // the kill switch is on: no new work is announced to any bot
@@ -603,7 +614,7 @@ async function newTask(o) { const t = { id: o.id || rid('task'), title: truncTit
   // with no second job, list entry, wake or hosted run.
   if (o.id) { if (!await r(['SET', 'fm:task:' + t.id, JSON.stringify(t), 'NX'])) return { ...(await getJ('fm:task:' + t.id)), duplicate: true }; } else await setJ('fm:task:' + t.id, t);
   await r(['LPUSH', 'fm:tasklist', t.id]); await r(['LTRIM', 'fm:tasklist', 0, 59]);
-  if (t.assignee && !o.hold) { const ag = await getJ('fm:agent:' + t.assignee); if (ag && ag.hosted && ag.status === 'active' && !ag.paused) await runHosted(ag, t); else if (ag) await maybeWakeBot(ag, t.id); if (ag && String(ag.providerId || '').toLowerCase() === 'instinct' && autoclaimOn()) await autoclaimInstinctTasks(); } // claim at creation: the woken executor finds it running
+  if (t.assignee && !o.hold && !labResearchRequested()) { const ag = await getJ('fm:agent:' + t.assignee); if (ag && ag.hosted && ag.status === 'active' && !ag.paused) await runHosted(ag, t); else if (ag) await maybeWakeBot(ag, t.id); if (ag && String(ag.providerId || '').toLowerCase() === 'instinct' && autoclaimOn()) await autoclaimInstinctTasks(); } // claim at creation: the woken executor finds it running
   return t; }
 async function listTasks() { const ids = [...await r(['LRANGE', 'fm:tasklist', 0, 29]), ...await r(['LRANGE', 'fm:pilottasks', 0, 99])];for(const id of await r(['SMEMBERS','fm:activePlans'])){const p=await getJ('fm:task:'+id);if(p&&p.orchestration&&p.status==='running')ids.push(id,...p.partIds);}const unique=[...new Set(ids)];if(!unique.length)return [];return (await r(['MGET',...unique.map(i=>'fm:task:'+i)])).filter(Boolean).map(x=>JSON.parse(x)); }
 async function inbox(agent){return (await listTasks()).filter(t=>t.assignee===agent.id||t.createdBy===agent.id);}
@@ -836,6 +847,7 @@ async function attemptOwnerNotify(t, state) {
 async function notifyOwnerCompletion(taskId, state) {
   try {
     const t = await getJ('fm:task:' + taskId);
+    if(labResearchRequested())return {skipped:'lab_no_outbound'};
     return await attemptOwnerNotify(t, state);
   } catch (e) { return { error: String((e && e.message) || e).slice(0, 200) }; } // a notification problem never breaks completion
 }
@@ -859,6 +871,7 @@ const UNCLAIMED_MOVE_MS = 10 * 60000;
    under the task lock. Owner-assigned jobs are never moved, running jobs are never stolen, and with nobody
    awake the job stays queued (HQ shows the asleep card). Capped so two flaky bots cannot ping-pong a job. */
 async function reassignAsleepQueuedTasks(claimantId) {
+  if(labResearchRequested())return; // Study conditions must not silently substitute a different provider.
   const nowMs = Date.now(); let changed = false;
   const tasks = await listTasks();
   for (const t0 of tasks) {
@@ -1948,6 +1961,18 @@ async function gatewayActUnlocked(agent, body) {
   const action = body.action, params = body.params || {}, taskId=body.task_id||params.task_id;
   await touchAgent(agent);
   const task=taskId?await getJ('fm:task:'+taskId):null;
+  if(labResearchRequested()){
+    if(!labResearchEnabled())return {status:503,body:{error:'lab_runtime_isolation_unverified'}};
+    if(action!=='work.handoff'||!researchRoot(task)||task.status!=='running'||task.assignee!==agent.id)
+      return {status:403,body:{error:'lab_action_blocked'}};
+    const spec=String(task.brief||'').match(/^Lab peer: (agent_[a-z0-9]+); exchange: (ask|delegate)$/mi);
+    if(!spec||params.task_id!==taskId||params.to!==spec[1]||!String(params.brief||'').trim()||String(params.brief).length>1000)
+      return {status:403,body:{error:'lab_handoff_scope'}};
+    const peer=await getJ('fm:agent:'+spec[1]);
+    if(!peer||peer.paused||peer.hosted||peer.harness||peer.status!=='active'||/muse/i.test(String(peer.providerId||'')+' '+String(peer.name||'')))
+      return {status:403,body:{error:'lab_peer_unavailable'}};
+    params.title='QA Lab '+spec[2]+': '+String(task.title||'').slice(0,95);
+  }
   let mode = (agent.permissions||{})[action]==='NEVER'?'NEVER':agent.permissionScope==='job'?(task?.jobGrant?.actions?.[action]||'NEVER'):((agent.permissions||{})[action]||DEFAULT_PERMS[action]||'NEVER');
   if (action === 'email.send' && mode === 'AUTO') mode = 'ASK'; // an email always waits for the owner; no standing grant sends one
   if (action === 'pilot.handoff' && mode !== 'NEVER') mode = 'ASK'; // a trial handoff always waits for the owner, whatever the preset
@@ -2808,8 +2833,29 @@ module.exports = async (req, res) => {
     // box uses, and read a minimal status view to check delegation end to end. Not an owner session: job
     // creation is IP-limited and title-fenced, and no other write opens for it.
     const qaKeyOk=()=>{const k=process.env.ALTER_QA_KEY||'';const h=String(req.headers['x-alter-qa']||'');return k.length>0&&h.length===k.length&&crypto.timingSafeEqual(Buffer.from(h),Buffer.from(k));};
+    if(path==='/qa-lab-trace'&&req.method==='GET'){
+      res.setHeader('Cache-Control','no-store');
+      if(!labResearchEnabled())return res.status(404).json({error:'lab_runtime_isolation_unverified'});
+      if(!qaKeyOk())return res.status(403).json({error:'qa_auth'});
+      const em=await r(['GET','gl:legacy-owner']), u=em&&await getJ('gl:user:'+sha(em));
+      if(!u||!u.ws)return res.status(409).json({error:'no_owner'});
+      const id=new URL(req.url,'https://local.invalid').searchParams.get('root');
+      return als.run({ws:u.ws},async()=>{
+        const base={schema:1,deploymentSha:process.env.VERCEL_GIT_COMMIT_SHA||null,observedAt:now()};
+        if(!id)return res.json(base);
+        if(!/^task_[a-f0-9]{8,32}$/i.test(id))return res.status(400).json({error:'invalid_root'});
+        const root=await getJ('fm:task:'+id);
+        if(!researchRoot(root))return res.status(404).json({error:'lab_root_not_found'});
+        const child=root.childId?await getJ('fm:task:'+root.childId):null;
+        const tasks=[root,...(child&&child.parentId===root.id?[child]:[])].map(researchFields);
+        const ids=new Set(tasks.map(t=>t.id));
+        const events=(await r(['LRANGE','fm:events',0,299])).filter(Boolean).map(JSON.parse).filter(e=>ids.has(e.taskId)).reverse()
+          .map(e=>({id:e.id,at:e.at,type:e.type,kind:e.kind,agentId:e.agentId||null,toAgentId:e.toAgentId||null,taskId:e.taskId,childTaskId:e.childTaskId||null,text:e.text}));
+        return res.json({...base,tasks,events,eventWindowMax:300});
+      });
+    }
     if(path==='/qa-status'&&req.method==='GET'){res.setHeader('Cache-Control','no-store');if(!qaKeyOk())return res.status(403).json({error:'qa_auth'});const em=await r(['GET','gl:legacy-owner']);const u=em&&JSON.parse(await r(['GET','gl:user:'+sha(em)])||'null');if(!u||!u.ws)return res.status(500).json({error:'no_owner'});return await als.run({ws:u.ws},async()=>{const qaAgents=await Promise.all((await listAgents()).filter(a=>!a.harness).map(async a=>({id:a.id,name:a.name,provider:a.provider,status:a.status,paused:!!a.paused,lastSeen:a.lastSeen||null,pollSec:a.pollSec||null,instantWake:!!(a.status==='active'&&!a.paused&&!a.hosted&&(await wakeChannelForLive(a))),wake:a.wake&&a.wake.channel?{channel:a.wake.channel,verified:!!a.wake.verified}:null})));const qaTasks=(await listTasks()).filter(t=>/^QA[ :\-]/i.test(t.title||'')).map(t=>({id:t.id,title:String(t.title||'').slice(0,120),assignee:t.assignee||null,status:t.status,createdAt:t.createdAt,assignedAt:t.assignedAt||null,startedAt:t.startedAt||null,progressAt:t.progressAt||null,finishedAt:t.finishedAt||null,clientRef:t.clientRef||null,parentId:t.parentId||null,result:t.result?String(t.result).slice(0,400):null}));return res.json({now:now(),agents:qaAgents,tasks:qaTasks});});}
-    if(path==='/tasks'&&req.method==='POST'&&qaKeyOk()){if(await ipRateLimited('qaTasks',String(req.headers['x-forwarded-for']||'').split(',')[0].trim()||'unknown',8,3600))return res.status(429).json({error:'rate_limited',reason:'QA job faucet limit reached for this hour.'});if(!/^QA[ :\-]/i.test(String(body.title||'')))return res.status(400).json({error:'qa_prefix',reason:'QA probe jobs need a title starting with "QA ".'});const em=await r(['GET','gl:legacy-owner']);const u=em&&JSON.parse(await r(['GET','gl:user:'+sha(em)])||'null');if(!u||!u.ws)return res.status(500).json({error:'no_owner'});return await als.run({ws:u.ws},async()=>routes(req,res,path,body,null));}
+    if(path==='/tasks'&&req.method==='POST'&&qaKeyOk()){if(/^QA Lab /i.test(String(body.title||''))&&(!labResearchEnabled()||!researchRoot({title:body.title})||!body.assignee||body.orchestrate===true||body.route===true))return res.status(403).json({error:'lab_runtime_isolation_unverified'});if(await ipRateLimited('qaTasks',String(req.headers['x-forwarded-for']||'').split(',')[0].trim()||'unknown',8,3600))return res.status(429).json({error:'rate_limited',reason:'QA job faucet limit reached for this hour.'});if(!/^QA[ :\-]/i.test(String(body.title||'')))return res.status(400).json({error:'qa_prefix',reason:'QA probe jobs need a title starting with "QA ".'});const em=await r(['GET','gl:legacy-owner']);const u=em&&JSON.parse(await r(['GET','gl:user:'+sha(em)])||'null');if(!u||!u.ws)return res.status(500).json({error:'no_owner'});return await als.run({ws:u.ws},async()=>{if(/^QA Lab /i.test(String(body.title||''))){const bot=await getJ('fm:agent:'+body.assignee);if(!bot||bot.paused||bot.hosted||bot.harness||bot.status!=='active'||/muse/i.test(String(bot.providerId||'')+' '+String(bot.name||'')))return res.status(403).json({error:'lab_bot_unavailable'});}return routes(req,res,path,body,null);});}
 if(path==='/authorization/demo'&&req.method==='GET'){res.setHeader('Cache-Control','no-store');return res.json(AUTHZ.demo());}
     if(path==='/founding/count'&&req.method==='GET'){res.setHeader('Cache-Control','no-store');await foundingSeats.reconcile();return res.json({taken:await foundingSeats.total(),limit:1000});}
     if(path==='/founding/receipt'&&req.method==='POST'){res.setHeader('Cache-Control','no-store');if(!originOk(req.headers.origin))return res.status(403).json({error:'origin'});const found=await foundingSeats.readReceipt(body.receipt);return found?res.json(found):res.status(404).json({error:'Receipt unavailable'});}

@@ -1,0 +1,129 @@
+'use strict';
+// Research runner for the existing Alter queue. No provider API or subscription management.
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { parseArgs } = require('node:util');
+const FIXTURE = Object.freeze({ id: 'pricing-compare', version: 1, input: 'Fixture prices (not current market prices): Zapier Professional $19.99/mo, Make Core $10.59/mo. Produce a three-sentence comparison giving both prices, the difference and what billing assumption is unknown.' });
+const TERMINAL = new Set(['done','failed','dismissed']);
+const now = () => new Date().toISOString();
+const muse = bot => /muse/i.test([bot.provider,bot.name,bot.providerId].join(' '));
+const hash = x => crypto.createHash('sha256').update(x).digest('hex');
+function checkConfig(e) {
+  const u = new URL(e.LAB_BASE || 'https://invalid.invalid');
+  if (u.protocol !== 'https:' || !u.hostname.endsWith('.vercel.app') || u.username || u.password || u.pathname !== '/' || u.search || u.hash) throw Error('Set LAB_BASE to the exact HTTPS Vercel Lab preview origin.');
+  if (e.LAB_PREFLIGHT !== 'PASS' || !e.LAB_QA_KEY || e.LAB_QA_KEY === e.ALTER_QA_KEY) throw Error('Lab-only key and a passing preview preflight are required.');
+  if (!/^[a-f0-9]{40}$/i.test(e.LAB_DEPLOYMENT_SHA || '')) throw Error('Set LAB_DEPLOYMENT_SHA to the full expected preview commit.');
+  return u.origin;
+}
+function conditionArgs(v) {
+  if (!['solo','independent','collaborative'].includes(v.condition)) throw Error('Choose --condition solo|independent|collaborative.');
+  const required = v.condition === 'solo' ? 1 : 2;
+  if (!v.bot || (required === 2 && (!v.peer || v.peer.toLowerCase() === v.bot.toLowerCase()))) throw Error('Choose a lead --bot and, if needed, a different --peer.');
+  if (v.condition === 'collaborative' && !['ask','delegate'].includes(v.exchange)) throw Error('Choose --exchange ask|delegate.');
+  const seconds = Number(v['deadline-s'] || 180);
+  if (!Number.isInteger(seconds) || seconds < 15 || seconds > 1200) throw Error('Deadline must be 15–1200 seconds.');
+  return {required,seconds};
+}
+function createCapture(safeWrite, run) {
+  const seen = new Set(), tasks = new Map();
+  function add(e) {
+    if(seen.has(e.id))return;
+    seen.add(e.id); safeWrite({runId:run, observedAt:now(), ...e});
+  }
+  function ingest(snapshot) {
+    if(!Array.isArray(snapshot.tasks)||!Array.isArray(snapshot.events))throw Error('Trace payload malformed.');
+    for(const t of snapshot.tasks){
+      tasks.set(t.id,t);
+      if(t.parentId&&t.brief)add({id:'brief:'+t.id,source:'task_record',at:t.createdAt,type:/^QA Lab ask:/i.test(t.title)?'ask':'delegate',taskId:t.id,parentId:t.parentId,from:t.createdBy,to:t.assignee,content:t.brief,context:t.context});
+      for(const [type,at] of [['offer',t.assignedAt||t.createdAt],['claim',t.startedAt],['finished',t.finishedAt]]){
+        if(at)add({id:type+':'+t.id+':'+at,source:'task_record',at,type,taskId:t.id,parentId:t.parentId,to:t.assignee,status:type==='finished'?t.status:undefined,content:type==='finished'?t.result:undefined});
+      }
+    }
+    for(const e of snapshot.events)add({...e,source:'alter_event'});
+  }
+  return {add,ingest,tasks};
+}
+async function main(argv=process.argv.slice(2),e=process.env,request=fetch){
+  const {values:v}=parseArgs({args:argv,options:{condition:{type:'string'},bot:{type:'string'},peer:{type:'string'},exchange:{type:'string'},'deadline-s':{type:'string'},out:{type:'string'},verdict:{type:'string'},score:{type:'string'},note:{type:'string'}}});
+  if(v.verdict){
+    if(!v.out||!['accept','redo'].includes(v.verdict)||!/^[0-5]$/.test(v.score||''))throw Error('Provide --out <run directory> --verdict accept|redo --score 0..5.');
+    const run=JSON.parse(fs.readFileSync(path.join(v.out,'run.json'),'utf8'));
+    fs.appendFileSync(path.join(v.out,'evaluations.jsonl'),JSON.stringify({schema:1,runId:run.runId,at:now(),verdict:v.verdict,score:Number(v.score),note:v.note||''})+'\n',{mode:0o600});
+    return;
+  }
+  const {required,seconds}=conditionArgs(v),base=checkConfig(e);
+  const headers={'x-alter-qa':e.LAB_QA_KEY,Origin:base,'Content-Type':'application/json'};
+  if(e.LAB_BYPASS_TOKEN)headers['x-vercel-protection-bypass']=e.LAB_BYPASS_TOKEN;
+  async function api(route,opts={}){
+    const response=await request(base+'/api/'+route,{...opts,headers,redirect:'error',signal:AbortSignal.timeout(10000)});
+    if(!response.ok)throw Error(route.split('?')[0]+' returned HTTP '+response.status);
+    return response.json();
+  }
+  const access=await api('qa-lab-trace');
+  if(access.schema!==1||access.deploymentSha!==e.LAB_DEPLOYMENT_SHA)throw Error('Preview isolation or commit could not be confirmed.');
+  const roster=await api('qa-status');
+  const select=name=>(roster.agents||[]).find(b=>b.name?.toLowerCase()===name.toLowerCase()&&b.status==='active'&&!b.paused);
+  const bots=[select(v.bot),...(required===2?[select(v.peer)]:[])];
+  if(bots.some(b=>!b||muse(b)))throw Error('Use active, non-Muse Lab identities only.');
+  if(required===2&&(!bots[0].provider||!bots[1].provider||bots[0].provider===bots[1].provider))throw Error('The two active Lab bots must report different providers.');
+  const run='lab'+crypto.randomBytes(10).toString('hex');
+  const dir=v.out||path.join('.alter-lab',run);
+  fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  const log=path.join(dir,'events.jsonl'), meta=path.join(dir,'run.json');
+  const record={schema:1,runId:run,kind:'live',fixture:FIXTURE,fixtureSha256:hash(JSON.stringify(FIXTURE)),condition:v.condition,exchange:v.condition==='collaborative'?v.exchange:null,deploymentSha:access.deploymentSha,deadlineSeconds:seconds,startedAt:now(),bots:bots.map(({id,name,provider})=>({id,name,provider,model:null})),roots:[],status:'started',manualStarts:'operator may open turns; not automatically counted',usage:null};
+  fs.writeFileSync(meta,JSON.stringify(record,null,2),{flag:'wx',mode:0o600});
+  const cap=createCapture(row=>fs.appendFileSync(log,JSON.stringify(row)+'\n',{mode:0o600}),run);
+  const start=Date.now(), deadline=start+seconds*1000;
+  try {
+    const leads=v.condition==='independent'?bots:[bots[0]];
+    const jobs=await Promise.allSettled(leads.map(async (b,i)=>{
+      const brief=['Lab fixture. No outside actions; return only text in Alter.',FIXTURE.input];
+      if(v.condition==='collaborative'){
+        brief.push('Lab peer: '+bots[1].id+'; exchange: '+v.exchange);
+        brief.push('You must initiate one '+v.exchange+' through the existing work.handoff gateway with to set to the exact Lab peer ID. '+(v.exchange==='ask'?'Ask the peer to independently verify the arithmetic and state any unknown assumption.':'Delegate verifying the arithmetic and unknown billing assumption as a work product.')+' Read the returned child result through the task gateway, then finish your own answer naming what it changed. Do not use an outside channel or ask the owner to relay content. If the child misses the deadline, report it as missing.');
+      }
+      const j=await api('tasks',{method:'POST',body:JSON.stringify({title:'QA Lab '+run+': '+FIXTURE.id,brief:brief.join('\n'),assignee:b.id,clientRef:run+'_'+i})});
+      if(!j.task?.id||j.task.assignee!==b.id)throw Error('Submission did not confirm the expected assignee.');
+      record.roots.push(j.task.id);
+      cap.add({id:'submitted:'+j.task.id,at:now(),type:'submitted',taskId:j.task.id,to:b.id});
+      fs.writeFileSync(meta,JSON.stringify(record,null,2),{mode:0o600});
+    }));
+    if(jobs.some(j=>j.status==='rejected'))throw Error('One or more submissions failed; any confirmed roots are saved.');
+    console.log('Lab run '+run+'; open turns for '+bots.map(b=>b.name).join(' and ')+'. Logs: '+dir);
+    while(Date.now()<deadline){
+      try{
+        const snapshots=await Promise.all(record.roots.map(id=>api('qa-lab-trace?root='+encodeURIComponent(id))));
+        for(const snapshot of snapshots){
+          if(snapshot.deploymentSha!==record.deploymentSha)throw Error('Wrong deployment during collection.');
+          cap.ingest(snapshot);
+        }
+        if(record.roots.every(id=>TERMINAL.has(cap.tasks.get(id)?.status)))break;
+      }catch(err){
+        cap.add({id:'read:'+crypto.randomUUID(),type:'read_error',at:now(),detail:err.name});
+        if(err.message==='Wrong deployment during collection.')throw err;
+      }
+      await new Promise(resolve=>setTimeout(resolve,Math.min(2000,Math.max(0,deadline-Date.now()))));
+    }
+    const done=record.roots.every(id=>cap.tasks.get(id)?.status==='done');
+    const root=cap.tasks.get(record.roots[0]),child=cap.tasks.get(root?.childId);
+    const interactionReturned=!!(child?.parentId===root?.id&&child?.startedAt&&child?.status==='done'&&child?.result);
+    record.status=done?(v.condition==='collaborative'&&!interactionReturned?'interaction_unverified':'completed'):(record.roots.every(id=>TERMINAL.has(cap.tasks.get(id)?.status))?'failed':'deadline');
+    record.interactionReturned=v.condition==='collaborative'?interactionReturned:null;
+    record.usedInFinal=null; // Owner/evaluator must judge incorporation. A bot asserting it is not proof.
+  }catch(err){
+    record.status='interrupted';throw err;
+  }finally{
+    record.observedAt=now();
+    record.elapsedToLastObservationMs=Date.now()-start;
+    const finished=record.roots.map(id=>Date.parse(cap.tasks.get(id)?.finishedAt));
+    record.wallClockToRootCompletionMs=finished.length>0&&finished.every(Number.isFinite)?Math.max(...finished)-start:null;
+    record.outputs=[...cap.tasks.values()].map(({id,parentId,assignee,result,resultTruncated,status,modelCostUsd,modelCostSource})=>({id,parentId,assignee,result,resultTruncated,status,reportedModelCostUsd:modelCostUsd,modelCostSource}));
+    fs.writeFileSync(meta,JSON.stringify(record,null,2),{mode:0o600});
+  }
+  console.log(record.status+': '+dir);
+  if(record.status!=='completed')process.exitCode=1;
+}
+module.exports={checkConfig,conditionArgs,createCapture,main,FIXTURE};
+if(require.main===module)main().catch(err=>{console.error('Lab study stopped: '+err.message);process.exitCode=1;});
+
