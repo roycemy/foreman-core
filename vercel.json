@@ -1,7 +1,8 @@
 {
   "git": {
     "deploymentEnabled": {
-      "feat/work-visibility": false
+      "feat/work-visibility": false,
+      "feat/alter-lab-v0": false
     }
   },
   "redirects": [
