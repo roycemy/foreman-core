@@ -8,7 +8,7 @@ const end=source.indexOf('async function maybeWakeBot(',start);
 assert(start>=0&&end>start);
 let enabled=true, killed=false, requests=[], events=[], keys=new Set();
 const bot='agent_77a54af905', trial='abcde0123456789f';
-const context={URL,process:{env:{ALTER_LAB_WAKE_BOT_ID:bot,ALTER_LAB_WAKE_TRIAL:trial}},
+const context={URL,AbortSignal,fetch:async (url,opts)=>(requests.push([url,opts]),{status:200,ok:true}),process:{env:{ALTER_LAB_WAKE_BOT_ID:bot,ALTER_LAB_WAKE_TRIAL:trial}},
   labResearchEnabled:()=>enabled,wakeHasSecret:w=>!!w.secretEnc,
   r:async ([command,key])=>command==='GET'?killed:(!keys.has(key)&&(keys.add(key),true)),
   postSignedPing:async (w,id)=>(requests.push([w.target,id]),{status:202,ok:true}),
@@ -30,5 +30,19 @@ const t={id:'task_example',title:'Lab wake test '+trial,assignee:bot,createdBy:'
  assert.equal(concurrent.filter(x=>x.skipped==='lab_trial_used').length,1);
  assert.equal(requests.length,1);assert.equal(events[0][1],'wake_sent');assert.equal(events[0][3].taskId,t.id);
  assert.match(source,/if \(t\.assignee && !o\.hold && labResearchRequested\(\).*\n[^\n]+await maybeWakeLabFixture\(a,t\)/);
- console.log('PASS: opt-in Lab webhook fires once only for the approved Grok test job');
+ const env=context.process.env;
+ Object.assign(env,{ALTER_LAB_WAKE_CHANNEL:'email',ALTER_LAB_WAKE_MAIL_FROM:'lab@example.com',ALTER_LAB_WAKE_MAIL_TO:'grok@example.net'});
+ keys.clear();requests=[];events=[];
+ assert.equal((await run(a,t)).skipped,'lab_email_not_configured');
+ env.ALTER_LAB_WAKE_MAIL_KEY='mock-only';
+ assert.equal((await run(a,{...t,parentId:'task_parent'})).skipped,'lab_out_of_scope');
+ assert.equal(requests.length,0);
+ const outcomes=await Promise.all([run(a,t),run(a,t)]);
+ assert.equal(outcomes.filter(x=>x.sent).length,1);
+ const [url,opts]=requests[0], payload=JSON.parse(opts.body);
+ assert.equal(url,'https://api.resend.com/emails');
+ assert.equal(payload.subject,'Alter Lab: Grok wake test '+trial);
+ assert.deepEqual(payload.to,['grok@example.net']);
+ assert(!opts.body.includes(t.id));assert.equal(events[0][3].channel,'email');
+ console.log('PASS: opt-in Lab webhook and email are gated and one-shot');
 })().catch(e=>{console.error(e);process.exitCode=1});

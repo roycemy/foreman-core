@@ -498,15 +498,28 @@ async function maybeWakeLabFixture(a,t) {
       a.id!==botId || a.providerId!=='grok' || a.status!=='active' || a.paused || a.hosted ||
       t.assignee!==botId || t.createdBy!=='owner' || t.parentId || t.status!=='queued' ||
       t.title!=='Lab wake test '+trial || await r(['GET','fm:kill'])) return {skipped:'lab_out_of_scope'};
-  const w=a.wake;
-  let target;
-  try { target=new URL(w&&w.target); } catch { return {skipped:'lab_no_webhook'}; }
-  if (w.channel!=='webhook' || target.protocol!=='https:' || target.username || target.password ||
-      !/(^|\.)(x\.ai|grok\.com)$/.test(target.hostname) || !wakeHasSecret(w)) return {skipped:'lab_no_webhook'};
+  const mode=process.env.ALTER_LAB_WAKE_CHANNEL || 'webhook';
+  if(mode!=='webhook'&&mode!=='email') return {skipped:'lab_invalid_channel'};
+  let send;
+  if(mode==='email'){
+    const from=String(process.env.ALTER_LAB_WAKE_MAIL_FROM||'').trim().toLowerCase();
+    const to=String(process.env.ALTER_LAB_WAKE_MAIL_TO||'').trim().toLowerCase();
+    const token=process.env.ALTER_LAB_WAKE_MAIL_KEY;
+    const addr=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+    if(!token||!addr.test(from)||!addr.test(to)||from===to) return {skipped:'lab_email_not_configured'};
+    send=()=>fetch('https://api.resend.com/emails',{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),headers:{authorization:'Bearer '+token,'content-type':'application/json','idempotency-key':'alter-lab:'+botId+':'+trial},body:JSON.stringify({from,to:[to],subject:'Alter Lab: Grok wake test '+trial,text:'Alter Lab wake signal only. No job details.'})});
+  }else{
+    const w=a.wake;
+    let target;
+    try { target=new URL(w&&w.target); } catch { return {skipped:'lab_no_webhook'}; }
+    if (w.channel!=='webhook' || target.protocol!=='https:' || target.username || target.password ||
+        !/(^|\.)(x\.ai|grok\.com)$/.test(target.hostname) || !wakeHasSecret(w)) return {skipped:'lab_no_webhook'};
+    send=()=>postSignedPing(w,'lab_'+trial);
+  }
   if (!await r(['SET','gl:labWakeOnce:'+botId+':'+trial,'1','NX'])) return {skipped:'lab_trial_used'};
   let ok=false, status=null;
-  try { const res=await postSignedPing(w,'lab_'+trial); status=res.status; ok=res.ok; } catch {}
-  await event(a.id,ok?'wake_sent':'wake_failed',ok?'Lab wake accepted':'Lab wake not accepted'+(status?' (HTTP '+status+')':''),{kind:'WAKE',presenceOnly:true,taskId:t.id});
+  try { const res=await send(); status=res.status; ok=res.ok; } catch {}
+  await event(a.id,ok?'wake_sent':'wake_failed',ok?'Lab wake accepted':'Lab wake not accepted'+(status?' (HTTP '+status+')':''),{kind:'WAKE',presenceOnly:true,taskId:t.id,channel:mode});
   return {sent:ok,status};
 }
 
