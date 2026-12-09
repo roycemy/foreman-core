@@ -9,7 +9,7 @@
 (function (root, factory) { if (typeof module === 'object' && module.exports) module.exports = factory(); else root.BBWork = factory(); })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
   const TERMINAL = new Set(['done', 'failed', 'dismissed']);
-  const FLOOR_WINDOW_MS = 150000, RECENT_FINISH_MS = 20000, FAILURE_STICKY_MS = 600000, STALE_AFTER_MS = 75000;
+  const UNCLAIMED_MS = 5 * 60000, FLOOR_WINDOW_MS = 150000, RECENT_FINISH_MS = 20000, FAILURE_STICKY_MS = 600000, STALE_AFTER_MS = 75000;
   const cadence = a => { const s = Number(a && a.pollSec); return Number.isFinite(s) && s >= 60 && s <= 3600 ? s : 0; };
   const ms = x => { const v = Date.parse(x || ''); return Number.isFinite(v) ? v : null; };
   const idx = list => { const m = new Map(); for (const x of list || []) if (x && x.id) m.set(x.id, x); return m; };
@@ -105,6 +105,11 @@
     detail.push('Queued for ' + (name || 'a bot') + (age != null ? ' · ' + ago(since, now) : ''));
     const seen = a && ms(a.lastSeen), win = cadence(a) ? 2 * cadence(a) * 1000 : FLOOR_WINDOW_MS;
     let reason = 'pickup_unconfirmed';
+    /* A bot Alter cannot start (not hosted, no autoclaim) that has not claimed a queued job for several minutes: say so plainly instead of "queued". A bot busy on another job is just taking its turn. */
+    if (a && !a.hosted && a.providerId !== 'instinct' && age != null && age > UNCLAIMED_MS && !ctx.running.has(a.id)) {
+      const w0 = wakeFact(t.id, ctx.events, now);
+      return { phase: 'queued', label: 'Needs a manual run', reason: 'unclaimed_manual', detail: ['Queued for ' + name + ' · ' + ago(since, now), name + " hasn't claimed it in " + Math.round(age / 60000) + ' min. Alter cannot start ' + name + ' by itself: tell ' + name + ' to check its queue, or move the job to another bot.'].concat(w0 ? [w0.text] : []), ageMs: age };
+    }
     if (a && seen == null) { detail.push(name + " hasn't checked in yet"); reason = 'never_checked_in'; }
     else if (a && now - seen > win) { detail.push(name + ' last heard from ' + agoText(seen, now)); reason = 'stale_checkin'; }
     else if (a) detail.push(name + ' last heard from ' + agoText(seen, now));
@@ -193,7 +198,7 @@
       if (ph === 'notrun' || ph === 'dismissed' || ph === 'unknown') continue;
       if (d.reason === 'approval') items.push({ pri: 1, tone: 'ask', text: 'Waiting for you', task: t.id, at: ms(t.progressAt) || 0 });
       else if (ph === 'running') { const rep = latestReport(t.id, ctx.events, now); const started = ms(t.startedAt), prog = ms(t.progressAt), working = rep || (prog != null && started != null && prog > started + 1000); items.push({ pri: 2, tone: 'work', text: (working ? 'Working on ' : 'Claimed: ') + short(t.title, 34), sub: rep ? '“' + short(rep.text, 48) + '” (bot-reported, ' + agoText(rep.at, now) + ')' : null, task: t.id, at: started || 0 }); }
-      else if (ph === 'queued' && t.assignee) { const manual = t.needsManualRun || (a.wake && a.wake.channel === 'email' && a.wake.verified === false); items.push({ pri: 3, tone: manual ? 'ask' : 'queue', text: (d.phase === 'waiting' ? "Can't start: " : manual ? 'Needs a manual run: ' : 'Queued: ') + short(t.title, 34), task: t.id, at: ms(t.assignedAt) || ms(t.createdAt) || 0 }); }
+      else if (ph === 'queued' && t.assignee) { const manual = t.needsManualRun || d.reason === 'unclaimed_manual' || (a.wake && a.wake.channel === 'email' && a.wake.verified === false); items.push({ pri: 3, tone: manual ? 'ask' : 'queue', text: (d.phase === 'waiting' ? "Can't start: " : manual ? 'Needs a manual run: ' : 'Queued: ') + short(t.title, 34), task: t.id, at: ms(t.assignedAt) || ms(t.createdAt) || 0 }); }
       else if (ph === 'waiting') items.push({ pri: 3, tone: 'queue', text: 'Waiting: ' + short(t.title, 34), task: t.id, at: ms(t.createdAt) || 0 });
     }
     if (!items.length) return null;
@@ -204,7 +209,7 @@
 
   /* the bot's own latest progress report for a running task, only if recent. It is the bot's claim, shown in quotes, never as confirmed fact. */
   function latestReport(taskId, events, now) { let best = null; for (const e of events || []) { if (!e || e.type !== 'reported' || e.taskId !== taskId || !e.text) continue; const at = ms(e.at); if (at != null && now - at <= 120000 && at <= now + 60000 && (!best || at > best.at)) best = { at, text: String(e.text) }; } return best; }
-  function makeCtx(S, now) { return { now, agents: idx(S.agents || []), byId: idx(S.tasks || []), requests: S.requests || [], events: S.events || [], killed: !!S.killed }; }
+  function makeCtx(S, now) { return { now, agents: idx(S.agents || []), byId: idx(S.tasks || []), requests: S.requests || [], events: S.events || [], killed: !!S.killed, running: new Set((S.tasks || []).filter(x => x && x.status === 'running' && x.assignee).map(x => x.assignee)) }; }
 
   /* is what is on screen current? `lastSyncMs` and `offline` come from the client's own sync bookkeeping */
   function freshness(now, lastSyncMs, offline) {

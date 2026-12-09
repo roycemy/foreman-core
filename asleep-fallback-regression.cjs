@@ -107,9 +107,9 @@ const ago = s => new Date(Date.now() - s * 1000).toISOString();
 
   // 9. owner-assigned jobs are never moved
   const t4 = await f.newTask({ title: 'Owner picked Muse', assignee: 'm', category: 'marketing' });
-  let t4o = await f.getJ('fm:task:' + t4.id); t4o.createdAt = ago(900); t4o.assignedAt = ago(900); t4o.assignedBy = 'owner'; await f.setJ('fm:task:' + t4.id, t4o);
+  let t4o = await f.getJ('fm:task:' + t4.id); t4o.createdAt = ago(300); t4o.assignedAt = ago(300); t4o.assignedBy = 'owner'; await f.setJ('fm:task:' + t4.id, t4o);
   await f.reassignAsleepQueuedTasks();
-  assert.equal((await f.getJ('fm:task:' + t4.id)).assignee, 'm', 'owner choice is not second-guessed');
+  assert.equal((await f.getJ('fm:task:' + t4.id)).assignee, 'm', 'owner choice is not second-guessed inside the 10 minute grace (see owner-named-unclaimed-move-regression for the move after it)');
 
   // 10. nobody awake: the job stays queued rather than moving to a sleeper
   const t5 = await f.newTask({ title: 'All asleep job', assignee: 'm', category: 'marketing' });
@@ -127,17 +127,17 @@ const ago = s => new Date(Date.now() - s * 1000).toISOString();
   const t4b = await f.newTask({ title: 'Owner named in text', assignee: 'm', assignedBy: 'owner' });
   let t4bO = await f.getJ('fm:task:' + t4b.id);
   assert.equal(t4bO.assignedBy, 'owner', 'newTask carries the owner-named marker');
-  t4bO.createdAt = ago(900); t4bO.assignedAt = ago(900); await f.setJ('fm:task:' + t4b.id, t4bO);
+  t4bO.createdAt = ago(300); t4bO.assignedAt = ago(300); await f.setJ('fm:task:' + t4b.id, t4bO);
   await f.reassignAsleepQueuedTasks();
   assert.equal((await f.getJ('fm:task:' + t4b.id)).assignee, 'm', 'owner-named job created via newTask is never moved');
 
   // 12. fullState runs the same sweep for the owner view
   const api = read('api/index.js');
   assert(/await expireStalledTasks\(\);\s*\n\s*await expireUnpickedParallelParts\(\);\s*\n\s*await reassignAsleepQueuedTasks\(\);/.test(api), 'fullState sweeps stale queued jobs');
-  assert(/expireStalledTasks\(\);await expireUnpickedParallelParts\(\);await reconcileTaskParents\(\);await reassignAsleepQueuedTasks\(agent\.id\)/.test(api), 'claimTask sweeps with the claimant excluded');
+  assert(/expireStalledTasks\(\);await leaseRequeueOrphanedTasks\(\);await expireUnpickedParallelParts\(\);await reconcileTaskParents\(\);await reassignAsleepQueuedTasks\(agent\.id\)/.test(api), 'claimTask sweeps with the claimant excluded');
   assert(/const pick = await freshRoutingPick\(leadCat\)/.test(api), 'type-box routing goes through the awake-aware pick');
   assert(/allAsleep \? \{ allAsleep: true \}/.test(api), 'the all-asleep state reaches the client');
-  assert(/!t0\.assignee \|\| t0\.assignedBy \|\|/.test(api), 'deliberately assigned jobs (owner or bot) are excluded');
+  assert(/!t0\.assignee \|\| \(t0\.assignedBy && t0\.assignedBy !== 'owner'\) \|\|/.test(api), 'deliberately assigned jobs (owner or bot) are excluded');
   assert(/assignedBy:\s*routed\s*&&\s*routed\.named/.test(api), 'the type box marks owner-named assignments as the owner choice');
   assert(/o\.assignedBy\s*\?\s*\{\s*assignedBy/.test(api), 'newTask persists assignedBy when supplied');
   assert(/t0\.status !== 'queued'/.test(api), 'running jobs are never stolen');
