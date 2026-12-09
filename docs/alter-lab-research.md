@@ -29,3 +29,9 @@ First verify one ask, then one delegation, then reverse the pairing. Keep the nu
 
 Offline check: **node qa/lab-study.test.cjs**.
 
+
+### One real Grok wake (opt-in)
+
+This is a separate test of pickup, not part of the three-condition collaboration study. Leave outbound email and all production credentials unset. Use Alter's existing signed webhook with a Grok routine dedicated to polling this Lab deployment and this Lab bot; do not point a production routine at this queue. Save the webhook only through the bot's owner-only Wake settings, never in a transcript or a fixture. Ensure the routine can access the protected preview independently of the owner's browser.
+
+On the isolated Lab preview only, configure `ALTER_LAB_WAKE_BOT_ID` to the exact paired Grok ID and `ALTER_LAB_WAKE_TRIAL` to a fresh 16–40 digit lowercase hex nonce. With the Grok chat and browser console closed, queue one owner-created job explicitly assigned to that bot, titled exactly `Lab wake test <nonce>`. Put an answer at least 20 characters long in the job brief. Record job creation, webhook acceptance, actual claim, and receipt separately. A successful webhook response is not evidence of a claim. A trial can send at most one webhook and is consumed even if delivery is rejected or ambiguous. Remove both preview variables when the test ends. Other jobs, handoffs, and hosted execution retain the default Lab no-wake behavior.

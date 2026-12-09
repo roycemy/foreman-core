@@ -489,6 +489,27 @@ async function flushDueWakes() {
   return { sent, pending };
 }
 
+// Opt-in, one-shot research wake. Never use production defaults or send the job brief.
+async function maybeWakeLabFixture(a,t) {
+  if (!labResearchEnabled() || !a || !t) return {skipped:'lab_disabled'};
+  const botId=String(process.env.ALTER_LAB_WAKE_BOT_ID||'');
+  const trial=String(process.env.ALTER_LAB_WAKE_TRIAL||'');
+  if (!/^agent_[a-f0-9]+$/.test(botId) || !/^[a-f0-9]{16,40}$/.test(trial) ||
+      a.id!==botId || a.providerId!=='grok' || a.status!=='active' || a.paused || a.hosted ||
+      t.assignee!==botId || t.createdBy!=='owner' || t.parentId || t.status!=='queued' ||
+      t.title!=='Lab wake test '+trial || await r(['GET','fm:kill'])) return {skipped:'lab_out_of_scope'};
+  const w=a.wake;
+  let target;
+  try { target=new URL(w&&w.target); } catch { return {skipped:'lab_no_webhook'}; }
+  if (w.channel!=='webhook' || target.protocol!=='https:' || target.username || target.password ||
+      !/(^|\.)(x\.ai|grok\.com)$/.test(target.hostname) || !wakeHasSecret(w)) return {skipped:'lab_no_webhook'};
+  if (!await r(['SET','gl:labWakeOnce:'+botId+':'+trial,'1','NX'])) return {skipped:'lab_trial_used'};
+  let ok=false, status=null;
+  try { const res=await postSignedPing(w,'lab_'+trial); status=res.status; ok=res.ok; } catch {}
+  await event(a.id,ok?'wake_sent':'wake_failed',ok?'Lab wake accepted':'Lab wake not accepted'+(status?' (HTTP '+status+')':''),{kind:'WAKE',presenceOnly:true,taskId:t.id});
+  return {sent:ok,status};
+}
+
 async function maybeWakeBot(a, jobId, opts) {
   if(labResearchRequested())return false;
   const eventId = opts && opts.eventId;
@@ -614,6 +635,9 @@ async function newTask(o) { const t = { id: o.id || rid('task'), title: truncTit
   // with no second job, list entry, wake or hosted run.
   if (o.id) { if (!await r(['SET', 'fm:task:' + t.id, JSON.stringify(t), 'NX'])) return { ...(await getJ('fm:task:' + t.id)), duplicate: true }; } else await setJ('fm:task:' + t.id, t);
   await r(['LPUSH', 'fm:tasklist', t.id]); await r(['LTRIM', 'fm:tasklist', 0, 59]);
+  if (t.assignee && !o.hold && labResearchRequested() && t.title.startsWith('Lab wake test ')) {
+    const a=await getJ('fm:agent:'+t.assignee);await maybeWakeLabFixture(a,t);
+  }
   if (t.assignee && !o.hold && !labResearchRequested()) { const ag = await getJ('fm:agent:' + t.assignee); if (ag && ag.hosted && ag.status === 'active' && !ag.paused) await runHosted(ag, t); else if (ag) await maybeWakeBot(ag, t.id); if (ag && String(ag.providerId || '').toLowerCase() === 'instinct' && autoclaimOn()) await autoclaimInstinctTasks(); } // claim at creation: the woken executor finds it running
   return t; }
 async function listTasks() { const ids = [...await r(['LRANGE', 'fm:tasklist', 0, 29]), ...await r(['LRANGE', 'fm:pilottasks', 0, 99])];for(const id of await r(['SMEMBERS','fm:activePlans'])){const p=await getJ('fm:task:'+id);if(p&&p.orchestration&&p.status==='running')ids.push(id,...p.partIds);}const unique=[...new Set(ids)];if(!unique.length)return [];return (await r(['MGET',...unique.map(i=>'fm:task:'+i)])).filter(Boolean).map(x=>JSON.parse(x)); }
