@@ -1,6 +1,32 @@
 # Alter Lab: research preview
 
-This is a preview-only extension of Alter's existing queue and gateway. It does not connect providers, send outbound notifications, or launch jobs from CI. The tests use scripted HTTP clients and fake storage; they do not establish that any real bot participated.
+This is a preview-only extension of Alter's existing queue and gateway. It does not connect providers, send outbound notifications, or launch jobs from CI. The tests use scripted HTTP clients and fake storage; they do not establish that any real bot participated. Hosted bots (xAI Grok or Muse run by Alter with a stored key) never run in Lab mode; see **Hosted bots** below.
+
+## Where things stand (Dec 11, 2026)
+
+**Verified live** (Dec 9 Lab preview, two real Grok jobs):
+- Manual claim by a paired Grok bot worked.
+- With the Grok console closed, one job was claimed about 2 minutes after it was queued and finished 9 seconds after the claim. What woke the bot is unknown; that run proves pickup, not any wake channel.
+
+**Offline only** (fake storage, stubbed network, no real bot):
+- Cursor webhook relay (`cursor-webhook` channel and the `labfast_` claim/complete grant): `lab-instant-wake-regression.cjs`, `lab-fast-grant-regression.cjs`.
+- Signed webhook and email wake channels: `lab-instant-wake-regression.cjs`.
+- Scoped ask/delegate handoff, child readback and trace export: `qa/lab-study.test.cjs`.
+- Hosted bot block: `lab-hosted-block-regression.cjs`.
+
+**Not met yet:** the pickup target is 5 seconds from queued to claimed. The only live closed-console pickup took about 2 minutes.
+
+**Not verified in Lab:** a Grok to Muse handoff. The Lab code currently refuses Muse in three places (Lab job filing, the Lab handoff peer check and `qa/lab-study.cjs`), so that test needs an owner decision on allowing a dedicated, paired (not hosted) Lab Muse identity first.
+
+**Test next, in order:**
+1. Deploy a fresh preview with this branch after the preflight passes. Confirm `qa-lab-trace` reports the deployed SHA, the roster starts empty, and assigning a job to a hosted bot is refused with `lab_hosted_off`.
+2. Run one Cursor webhook relay trial. Record job queued, relay accepted, routine start, Alter claim and completion as separate timestamps, and compare queued-to-claim with the 5-second target.
+3. If the relay misses the target or never claims, run one signed webhook trial and one email trial with the same timestamps, so the channel that actually wakes Grok is known.
+4. Once the Muse decision is made, run one Grok to Muse ask, then one delegate, then the reverse pairing.
+
+## Hosted bots
+
+Lab mode (`VERCEL_ENV=preview` with `ALTER_LAB_RESEARCH=1`) never calls xAI or Muse with a stored key. A job assigned to a hosted bot at creation stays queued. A manual assignment to a hosted bot is refused with `409 lab_hosted_off` before anything is written, so the job stays unassigned. Any other path into the hosted runner returns without running, and the xAI and Muse request helpers throw `lab_hosted_off`, which also stops the hosted connect check in Lab. The block keys on the Lab request flag, not on the isolation check, so a half-configured Lab still makes no provider call. Normal mode is unchanged. Offline check: **node lab-hosted-block-regression.cjs**.
 
 ## Prerequisites and first run
 
@@ -27,14 +53,14 @@ These commands file one or two explicitly assigned jobs. Select bots with proven
 
 First verify one ask, then one delegation, then reverse the pairing. Keep the number of paid/provider runs small. Simulate missed claims, late replies, quota exhaustion, and duplicated work without spending real quota. For the matched evaluation, randomize run order and use identical input, deadline, and rubric. The independent condition returns two separate held outputs; use the same documented, provider-blind synthesis rule across conditions before claiming any quality comparison. Record manual turn openings and nudges; the runner does not count them automatically. Measure factual accuracy, completeness, and usefulness separately, with 0–5 overall scores and a predeclared deadline. Compare quota-limit handoff with a manual paste using an injected limit, not actual quota exhaustion. Native provider actions/usage outside Alter are not controlled by this system. Unknown provider usage stays unknown. Do not claim a production win from local tests or one live example.
 
-Offline check: **node qa/lab-study.test.cjs**.
+Offline checks: **node qa/lab-study.test.cjs**, **node lab-instant-wake-regression.cjs**, **node lab-fast-grant-regression.cjs**, **node lab-hosted-block-regression.cjs**. CI runs the three `*-regression.cjs` files; it does not run `qa/lab-study.test.cjs`.
 
 
 ### One real Grok wake (opt-in)
 
 This is a separate test of pickup, not part of the three-condition collaboration study. Leave outbound email and all production credentials unset. Use Alter's existing signed webhook with a Grok routine dedicated to polling this Lab deployment and this Lab bot; do not point a production routine at this queue. Save the webhook only through the bot's owner-only Wake settings, never in a transcript or a fixture. Ensure the routine can access the protected preview independently of the owner's browser.
 
-On the isolated Lab preview only, configure `ALTER_LAB_WAKE_BOT_ID` to the exact paired Grok ID and `ALTER_LAB_WAKE_TRIAL` to a fresh 16–40 digit lowercase hex nonce. With the Grok chat and browser console closed, queue one owner-created job explicitly assigned to that bot, titled exactly `Lab wake test <nonce>`. Put an answer at least 20 characters long in the job brief. Record job creation, webhook acceptance, actual claim, and receipt separately. A successful webhook response is not evidence of a claim. A trial can send at most one webhook and is consumed even if delivery is rejected or ambiguous. Remove both preview variables when the test ends. Other jobs, handoffs, and hosted execution retain the default Lab no-wake behavior.
+On the isolated Lab preview only, configure `ALTER_LAB_WAKE_BOT_ID` to the exact paired Grok ID and `ALTER_LAB_WAKE_TRIAL` to a fresh 16–40 digit lowercase hex nonce. With the Grok chat and browser console closed, queue one owner-created job explicitly assigned to that bot, titled exactly `Lab wake test <nonce>`. Put an answer at least 20 characters long in the job brief. Record job creation, webhook acceptance, actual claim, and receipt separately. A successful webhook response is not evidence of a claim. A trial can send at most one webhook and is consumed even if delivery is rejected or ambiguous. Remove both preview variables when the test ends. Other jobs and handoffs retain the default Lab no-wake behavior, and hosted bots never run (see **Hosted bots**).
 
 #### Email alternative (one trial only)
 
@@ -42,10 +68,10 @@ Set `ALTER_LAB_WAKE_CHANNEL=email` with `ALTER_LAB_WAKE_MAIL_FROM`, `ALTER_LAB_W
 
 Use the same paired bot ID, exact owner-created root job title and single-use trial described above. Track mail provider acceptance, Grok routine start, Lab claim, and receipt separately. No paging, retries or timer are added. Remove Lab wake variables and pause the Lab routine after the run. Keep other outbound actions disabled.
 
-#### Grok direct HTTPS wake (one trial only)
+#### Cursor webhook relay (one trial only)
 
-The `cursor-webhook` channel is an isolated Lab Preview opt-in. Configure `ALTER_LAB_WAKE_CURSOR_URL` (exact official HTTPS origin `api2.cursor.sh`) and `ALTER_LAB_WAKE_CURSOR_TOKEN` as branch-specific secrets, together with the designated bot and a fresh one-shot trial. This does not add the hostname to the general Alter connector or change existing wake settings. The payload carries only event type, exact job ID, and assigned bot ID. It does not carry a key for Alter, instructions, or a job brief.
+The `cursor-webhook` channel is the Cursor webhook relay: Alter posts a signal to a Cursor webhook, and the Grok Lab routine behind it claims the job from Alter. Alter never calls xAI directly on this path. It is an isolated Lab Preview opt-in and has passed offline tests only. Configure `ALTER_LAB_WAKE_CURSOR_URL` (exact official HTTPS origin `api2.cursor.sh`) and `ALTER_LAB_WAKE_CURSOR_TOKEN` as branch-specific secrets, together with the designated bot and a fresh one-shot trial. This does not add the hostname to the general Alter connector or change existing wake settings. The payload carries only event type, exact job ID, and assigned bot ID. It does not carry a key for Alter, instructions, or a job brief.
 
 Do not enable the routine until approved machine access to the isolated project and its exact-job auth are configured. The routine must confirm the claim response matches both IDs before using or completing any result. Never put credentials in the URL, task payload, or chat. Time submission, provider routine start and Alter claim separately.
 
-The direct trial uses an independent `labfast_` token (32 random bytes represented by 64 hex digits), not a gateway key. Set its SHA-256 digest (not the token itself) and a UTC millisecond timestamp no more than 30 minutes ahead as `ALTER_LAB_FAST_GRANT_SHA256` and `ALTER_LAB_FAST_GRANT_UNTIL_MS`. Provision the token in the Grok routine’s secret store, separately from the webhook. The application binds it to the exact job when that job triggers the webhook. It only authorizes POST to `/api/lab-fast-wake/<job-id>/claim` and `/api/lab-fast-wake/<job-id>/complete`. It cannot read the browser session or rotate a pairing. Complete only with the returned claim token and `{"result":"Alter Lab fast wake completed."}`. Supply the approved temporary project-level Vercel bypass as a header, never in the URL. Revoke the Vercel credential after the run.
+The relay trial uses an independent `labfast_` token (32 random bytes represented by 64 hex digits), not a gateway key. Set its SHA-256 digest (not the token itself) and a UTC millisecond timestamp no more than 30 minutes ahead as `ALTER_LAB_FAST_GRANT_SHA256` and `ALTER_LAB_FAST_GRANT_UNTIL_MS`. Provision the token in the Grok routine’s secret store, separately from the webhook. The application binds it to the exact job when that job triggers the webhook. It only authorizes POST to `/api/lab-fast-wake/<job-id>/claim` and `/api/lab-fast-wake/<job-id>/complete`. It cannot read the browser session or rotate a pairing. Complete only with the returned claim token and `{"result":"Alter Lab fast wake completed."}`. Supply the approved temporary project-level Vercel bypass as a header, never in the URL. Revoke the Vercel credential after the run.

@@ -59,6 +59,9 @@ function labResearchEnabled(){
   try{const configured=new URL(URL_);return !!expected&&configured.protocol==='https:'&&configured.host.toLowerCase()===expected;}catch{return false;}
 }
 const labResearchRequested=()=>process.env.VERCEL_ENV==='preview'&&process.env.ALTER_LAB_RESEARCH==='1';
+// Lab never runs a hosted bot: no xAI or Muse request with a stored key, from any path (new job, manual assign,
+// connect check). Keyed on the request flag, not the isolation check, so a half-configured Lab still fails closed.
+const labHostedOff=()=>Object.assign(new Error('Hosted bots do not run in Alter Lab.'),{code:'lab_hosted_off'});
 const researchRoot=t=>!!t&&!t.parentId&&/^QA Lab lab[0-9a-f]{14,40}:/i.test(t.title||'');
 const researchFields=t=>({id:t.id,title:t.title,assignee:t.assignee||null,createdBy:t.createdBy||null,clientRef:t.clientRef||null,parentId:t.parentId||null,childId:t.childId||null,status:t.status,createdAt:t.createdAt,assignedAt:t.assignedAt||null,startedAt:t.startedAt||null,finishedAt:t.finishedAt||null,result:t.result||null,resultTruncated:!!t.resultTruncated,brief:t.brief||'',context:t.context||'',modelCostUsd:t.modelCostUsd??null,modelCostSource:t.modelCostSource||null});
 const mem = global.__mem || (global.__mem = { kv: new Map(), lists: new Map() });
@@ -1114,6 +1117,7 @@ async function assignTask(id,body){return withJobLock(id,async()=>{
  const key='fm:task:'+id,raw=await r(['GET',key]),t=raw&&JSON.parse(raw);if(!t)return {status:404,body:{error:'Job not found'}};
  if(t.status!=='queued'||t.assignee)return {status:409,body:{error:'This job already has a bot. Refresh.'}};
  const a=await getJ('fm:agent:'+body.assignee);if(!a||a.status!=='active'||a.harness)return {status:400,body:{error:'Choose an active bot'}};if(a.paused)return {status:409,body:{error:a.name+' is paused'}};if(t.partIndex!=null&&a.hosted)return {status:400,body:{error:'Parts use external bots only'}};
+ if(a.hosted&&labResearchRequested())return {status:409,body:{error:'lab_hosted_off',reason:'Hosted bots do not run in Alter Lab. Assign a paired bot instead.'}}; // checked before the write: the job stays unassigned
  const next={...t,assignee:a.id,assignedAt:now(),assignedBy:'owner'};
  if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(next)])!==1)return {status:409,body:{error:'Job changed. Refresh.'}};
  bust();await event(a.id,'assigned','Owner assigned "'+t.title+'"',{kind:'WAITING',taskId:id});
@@ -1803,6 +1807,7 @@ const PRESETS = {
   trusted:  { 'web.fetch': 'AUTO', 'notes.write': 'AUTO', 'notes.delete': 'NEVER', 'work.handoff': 'AUTO' },
 };
 async function xaiChat(key, model, prompt, maxTokens) {
+  if (labResearchRequested()) throw labHostedOff();
   const res = await fetch('https://api.x.ai/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(25000),
     body: JSON.stringify({ model, max_tokens: maxTokens || 600, messages: [{ role: 'system', content: 'You are an AI employee working inside Foreman. Use only the context given. Be concise and factual. If context is missing, say so.' }, { role: 'user', content: prompt }] }) });
   let j = {}; try { j = await res.json(); } catch {}
@@ -1814,11 +1819,13 @@ async function xaiChat(key, model, prompt, maxTokens) {
 function usageOf(j){const u=j&&j.usage;if(!u||typeof u!=='object')return null;const o={promptTokens:Number(u.prompt_tokens)||0,completionTokens:Number(u.completion_tokens)||0};
  const ticks=Number(u.cost_in_usd_ticks);if(Number.isFinite(ticks)&&ticks>=0)o.costUsd=ticks/1e10;else if(Number.isFinite(Number(u.cost))&&Number(u.cost)>=0)o.costUsd=Number(u.cost);return o;}
 async function museModels(key) {
+  if (labResearchRequested()) throw labHostedOff();
   const res = await fetch('https://api.meta.ai/v1/models', { headers: { authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(10000) });
   if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? 'Meta rejected that key or access is unavailable' : res.status === 429 ? 'Meta is rate limiting this key. Try later.' : 'Meta model lookup failed (HTTP ' + res.status + ')');
   const j = await res.json(); return (Array.isArray(j.data) ? j.data : []).map(m => m.id).filter(id => /^muse-spark-[\w.\-]+$/.test(String(id)));
 }
 async function museChat(key, model, prompt) {
+  if (labResearchRequested()) throw labHostedOff();
   const res = await fetch('https://api.meta.ai/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(25000),
     body: JSON.stringify({ model, max_completion_tokens: 1200, reasoning_effort: 'low', messages: [{ role: 'system', content: 'You are an AI employee working inside Foreman. Use only the context given. Be concise and factual. If context is missing, say so.' }, { role: 'user', content: prompt }] }) });
   if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? 'Meta rejected this key or model access' : res.status === 402 || res.status === 429 ? 'Meta billing or rate limit prevented this task' : 'Meta task failed (HTTP ' + res.status + ')');
@@ -1827,6 +1834,7 @@ async function museChat(key, model, prompt) {
 }
 // Hosted agents run inline, the moment work is assigned: no polling, no cron, no tab.
 async function runHosted(agent, t) {
+  if (labResearchRequested()) { await event(agent.id, 'blocked', 'Hosted run skipped: hosted bots do not run in Alter Lab', { kind: 'BLOCKED', taskId: t.id }); return { skipped: 'lab_hosted_off' }; } // job left as it was, no provider call
   const live = await getJ('fm:agent:' + agent.id) || agent;
   t.status = 'running'; t.startedAt = now(); await setJ('fm:task:' + t.id, t);
   await event(agent.id, 'task_started', 'Started: ' + t.title, { kind: 'TASK_STARTED', taskId: t.id });
