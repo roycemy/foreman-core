@@ -2,27 +2,35 @@
 
 This is a preview-only extension of Alter's existing queue and gateway. It does not connect providers, send outbound notifications, or launch jobs from CI. The tests use scripted HTTP clients and fake storage; they do not establish that any real bot participated. Hosted bots (xAI Grok or Muse run by Alter with a stored key) never run in Lab mode; see **Hosted bots** below.
 
-## Where things stand (Dec 11, 2026)
+## Where things stand (Dec 12, 2026)
 
-**Verified live** (Dec 9 Lab preview, two real Grok jobs):
-- Manual claim by a paired Grok bot worked.
-- With the Grok console closed, one job was claimed about 2 minutes after it was queued and finished 9 seconds after the claim. What woke the bot is unknown; that run proves pickup, not any wake channel.
+**Deployed preview:** the latest Lab preview was built at `b305768`. It does not include the Cursor webhook relay (`0816e0b`), the exact-job fast grant (`adeb43d`) or the hosted bot block, so the relay cannot be tested until a new preview is deployed by hand.
+
+**Store:** the Lab preview uses a dedicated temporary Upstash instance, not the archived `alter-preview-kv`. A temporary store can expire while Vercel still shows the deployment as Ready, so confirm a durable isolated store before the next deploy. A new store has an empty roster, so the Grok bot has to be paired again and gets a new agent ID.
+
+**Paired bots:** one external Grok bot. No Lab Dot, Muse, Instinct or Duet worker is paired.
+
+**Verified live** (Dec 9 ET, two real Grok jobs, timelines kept outside Redis):
+- Manual claim: assigned 4:32 p.m., claimed 4:33, delivered 4:35 after a retry because the first answer was rejected for length.
+- Closed console: assigned and wake email delivered 5:43 p.m., claimed 5:45, finished 9 seconds after the claim. Email delivery is verified, but what woke the bot is not: that run proves pickup, not a wake channel.
 
 **Offline only** (fake storage, stubbed network, no real bot):
 - Cursor webhook relay (`cursor-webhook` channel and the `labfast_` claim/complete grant): `lab-instant-wake-regression.cjs`, `lab-fast-grant-regression.cjs`.
-- Signed webhook and email wake channels: `lab-instant-wake-regression.cjs`.
+- Signed webhook wake: `lab-instant-wake-regression.cjs`.
 - Scoped ask/delegate handoff, child readback and trace export: `qa/lab-study.test.cjs`.
 - Hosted bot block: `lab-hosted-block-regression.cjs`.
 
 **Not met yet:** the pickup target is 5 seconds from queued to claimed. The only live closed-console pickup took about 2 minutes.
 
-**Not verified in Lab:** a Grok to Muse handoff. The Lab code currently refuses Muse in three places (Lab job filing, the Lab handoff peer check and `qa/lab-study.cjs`), so that test needs an owner decision on allowing a dedicated, paired (not hosted) Lab Muse identity first.
+**Not verified:** any live cross-provider handoff. Muse stays blocked in the study path by default (Lab job filing, the Lab handoff peer check and `qa/lab-study.cjs`) until a separate opt-in.
 
 **Test next, in order:**
-1. Deploy a fresh preview with this branch after the preflight passes. Confirm `qa-lab-trace` reports the deployed SHA, the roster starts empty, and assigning a job to a hosted bot is refused with `lab_hosted_off`.
-2. Run one Cursor webhook relay trial. Record job queued, relay accepted, routine start, Alter claim and completion as separate timestamps, and compare queued-to-claim with the 5-second target.
-3. If the relay misses the target or never claims, run one signed webhook trial and one email trial with the same timestamps, so the channel that actually wakes Grok is known.
-4. Once the Muse decision is made, run one Grok to Muse ask, then one delegate, then the reverse pairing.
+1. Confirm a durable isolated store, run the preflight, and deploy a fresh preview by hand at this branch. Confirm `qa-lab-trace` reports the deployed SHA, the roster holds only bots paired to this store, and assigning a job to a hosted bot is refused with `lab_hosted_off`.
+2. Run the one approved Cursor webhook relay trial. Record job queued, relay accepted, routine start, Alter claim and completion as separate timestamps, and compare queued-to-claim with the 5-second target.
+3. If the relay misses the target or never claims, record that result as it is before trying another channel.
+4. Pair a Lab Dot bot that reports a provider other than Grok, then run one Grok to Lab Dot ask, then one delegate, then the reverse pairing.
+
+**Unattended runs:** none are enabled. See **Unattended Lab runner (plan, not built)** below.
 
 ## Hosted bots
 
@@ -75,3 +83,14 @@ The `cursor-webhook` channel is the Cursor webhook relay: Alter posts a signal t
 Do not enable the routine until approved machine access to the isolated project and its exact-job auth are configured. The routine must confirm the claim response matches both IDs before using or completing any result. Never put credentials in the URL, task payload, or chat. Time submission, provider routine start and Alter claim separately.
 
 The relay trial uses an independent `labfast_` token (32 random bytes represented by 64 hex digits), not a gateway key. Set its SHA-256 digest (not the token itself) and a UTC millisecond timestamp no more than 30 minutes ahead as `ALTER_LAB_FAST_GRANT_SHA256` and `ALTER_LAB_FAST_GRANT_UNTIL_MS`. Provision the token in the Grok routine’s secret store, separately from the webhook. The application binds it to the exact job when that job triggers the webhook. It only authorizes POST to `/api/lab-fast-wake/<job-id>/claim` and `/api/lab-fast-wake/<job-id>/complete`. It cannot read the browser session or rotate a pairing. Complete only with the returned claim token and `{"result":"Alter Lab fast wake completed."}`. Supply the approved temporary project-level Vercel bypass as a header, never in the URL. Revoke the Vercel credential after the run.
+
+
+## Unattended Lab runner (plan, not built)
+
+Only after the store, relay and Grok to Lab Dot checks above pass. Not enabled, and nothing in this branch schedules it.
+
+- **Target:** a separate Lab-only scheduled job, never the hourly production QA workflow. It runs the same gates as `qa/lab-study.cjs` (exact preview origin, Lab-only QA key, `LAB_PREFLIGHT=PASS`, deployed SHA match) and stops on any mismatch.
+- **Scope:** approved fixtures only, bots chosen by exact agent ID (the study runner currently selects by name), one Lab job at a time, and no new job while any Lab root is queued or running.
+- **Limits:** a daily run cap, a per-run deadline, and a stop switch the runner reads before every run (the workspace kill switch already stops wakes and fast-grant claims).
+- **Wake or record:** the current Lab wake is one trial per configured nonce and only for `Lab wake test <nonce>` jobs, so study jobs get no wake in Lab mode. A scheduled run either uses a wake path that has been verified live, or records `not_claimed` at its deadline. It never nudges a bot or opens a turn.
+- **Evidence:** write `run.json`, `events.jsonl` and `evaluations.jsonl` outside Redis (for example private workflow artifacts, never committed), with exact root and child IDs and separate wake, claim and completion timestamps.
