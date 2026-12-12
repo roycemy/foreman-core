@@ -4,7 +4,7 @@
 // any other claim records "unknown". Also: one wake per job, a per-bot throttle, a signed webhook that carries the same IDs,
 // fail-closed outside isolated Lab, and no production wake env used. Runs the real API in a VM on the in-memory store.
 const fs=require('fs'),vm=require('vm'),path=require('path'),assert=require('assert'),crypto=require('crypto');
-let off=0;class FD extends Date{constructor(...a){if(a.length)super(...a);else super(Date.now()+off)}static now(){return Date.now()+off}}
+const epoch=Date.UTC(2026,11,12);let off=0;class FD extends Date{constructor(...a){if(a.length)super(...a);else super(epoch+off)}static now(){return epoch+off}}
 const API=path.join(__dirname,'api/index.js');
 const src='Date=FD;'+fs.readFileSync(API,'utf8')+'\nlabResearchEnabled=()=>globalThis.__labOn;\nmodule.exports.t={setJ,getJ,sha,als,createAgent,claimTask,maybeWakeLabJob,listTasks,r};';
 const env={VERCEL_ENV:'preview',ALTER_LAB_RESEARCH:'1',ALTER_LAB_JOB_WAKE:'1',ALTER_LAB_WAKE_MAIL_FROM:'lab@mail.example',ALTER_LAB_WAKE_MAIL_TO:'grok-inbox@example.net',ALTER_LAB_WAKE_MAIL_KEY:'mock-only',ALTER_LAB_PUBLIC_ORIGIN:'https://lab.example',ALTER_QA_KEY:'qa-mock-only'};
@@ -80,7 +80,7 @@ const complete=async(key,id)=>{off+=2000;const c=await http('POST','/api/gateway
  await inWs(()=>f.setJ('fm:kill','1'));const id6=await newJob('Killed',g.agent.id);assert.equal(sent.length,before,'kill switch');await inWs(()=>f.r(['DEL','fm:kill']));
  ctx.__labOn=false;off+=31000;const id7=await newJob('Lab not isolated',g.agent.id);assert.equal(sent.length,before,'fails closed outside isolated Lab');ctx.__labOn=true;
  env.ALTER_LAB_JOB_WAKE='';off+=31000;const id8=await newJob('Job wake off',g.agent.id);assert.equal(sent.length,before,'opt-in only');env.ALTER_LAB_JOB_WAKE='1';
- env.ALTER_LAB_JOB_WAKE_CHANNEL='cursor-webhook';off+=31000;const id9=await newJob('Cursor stays off',g.agent.id);assert.equal(sent.length,before,'cursor stays off');
+ env.ALTER_LAB_JOB_WAKE_CHANNEL='cursor-webhook';off+=31000;const id9=await newJob('Cursor unconfigured',g.agent.id);assert.equal(sent.length,before,'Cursor fails closed without dedicated settings');
  void id5,id6,id7,id8,id9;
 
  // 7. Signed webhook: same job ID and wake ID, Standard Webhooks signature, only to an x.ai or grok.com https target.
@@ -98,12 +98,46 @@ const complete=async(key,id)=>{off+=2000;const c=await http('POST','/api/gateway
  const cB=await http('GET','/api/gateway/tasks/next?taskId='+idB+'&wakeId='+body.wakeId,{key:g.key});assert.equal(cB.j.task.pickupTrigger,'wake');assert.equal(cB.j.task.wakeChannel,'webhook');
  await complete(g.key,idB);assert.equal((await http('GET','/api/jobs/'+idB,{cookie:'ck'})).j.pickup.wakeChannel,'webhook');
 
- // 8. MCP: foreman_next_task advertises and honors wake_id in Lab.
+ // 8. Measured Cursor route: explicit mode and exact HTTPS origin; same signed IDs and single-use attribution.
+ env.ALTER_LAB_JOB_WAKE_CHANNEL='cursor-webhook';
+ env.ALTER_LAB_JOB_WAKE_CURSOR_SECRET=secret;
+ const beforeCursor=sent.length;
+ for(const url of ['https://api2.cursor.sh.example.net/hook','http://api2.cursor.sh/hook','https://api2.cursor.sh:8443/hook','https://user@api2.cursor.sh/hook','https://api2.cursor.sh/','https://api2.cursor.sh/hook#fragment']){
+   env.ALTER_LAB_JOB_WAKE_CURSOR_URL=url;
+   off+=31000;await newJob('Refuse invalid Cursor target',g.agent.id);
+   assert.equal(sent.length,beforeCursor,'invalid target refused');
+ }
+ env.ALTER_LAB_JOB_WAKE_CURSOR_URL='https://api2.cursor.sh/hook/mock-only';
+ env.ALTER_LAB_JOB_WAKE_CURSOR_SECRET='whsec_bad';
+ off+=31000;await newJob('Refuse invalid Cursor secret',g.agent.id);
+ assert.equal(sent.length,beforeCursor,'invalid secret refused');
+ env.ALTER_LAB_JOB_WAKE_CURSOR_SECRET=secret;
+ ctx.__labOn=false;off+=31000;await newJob('Refuse Cursor outside isolated Lab',g.agent.id);
+ assert.equal(sent.length,beforeCursor,'Cursor fails closed outside Lab');ctx.__labOn=true;
+ off+=31000;const idD=await newJob('Cursor job',g.agent.id);
+ assert.equal(sent.length,beforeCursor+1,'one Cursor POST');
+ const cursor=sent[sent.length-1], cb=JSON.parse(cursor.opts.body), ch=cursor.opts.headers;
+ assert.equal(cursor.url,env.ALTER_LAB_JOB_WAKE_CURSOR_URL);assert.equal(cursor.opts.redirect,'error');
+ assert.deepEqual(Object.keys(cb).sort(),['botId','event','taskId','wakeId']);
+ assert.equal(cb.event,'alter.job.waiting');assert.equal(cb.taskId,idD);assert.equal(cb.botId,g.agent.id);
+ assert.match(cb.wakeId,/^wake_[a-f0-9]{32}$/);
+ assert.equal(ch['webhook-signature'],'v1,'+crypto.createHmac('sha256',Buffer.from(secret.slice(6),'base64')).update(ch['webhook-id']+'.'+ch['webhook-timestamp']+'.'+cursor.opts.body).digest('base64'));
+ assert.equal(ch.authorization,undefined);
+ const cD=await http('GET','/api/gateway/tasks/next?taskId='+idD+'&wakeId='+cb.wakeId,{key:g.key});
+ assert.equal(cD.j.task.id,idD);assert.equal(cD.j.task.pickupTrigger,'wake');assert.equal(cD.j.task.wakeChannel,'cursor-webhook');
+ assert.equal(await inWs(()=>f.getJ('fm:labWake:'+cb.wakeId)),null,'matching Cursor claim consumes wake ID');
+ await complete(g.key,idD);
+ const trD=await http('GET','/api/qa-lab-trace?root='+idD,{qa:'qa-mock-only'});
+ assert.equal(trD.code,200);
+ const reportD=require('./qa/lab-wake-report.cjs').analyze(trD.j,{taskId:idD,botId:g.agent.id});
+ assert.equal(reportD.trigger,'matched_wake_id');assert.equal(reportD.channel,'cursor-webhook');assert.equal(reportD.completed,true);
+
+ // 9. MCP: foreman_next_task advertises and honors wake_id in Lab.
  env.ALTER_LAB_JOB_WAKE_CHANNEL='email';off+=31000;const idC=await newJob('MCP job',g.agent.id);const wC=wakeIdIn(emailFor(idC)[0].text);
  const src2=fs.readFileSync(API,'utf8');assert.match(src2,/name === 'foreman_next_task'.*wake_id/);
  assert.match(src2,/claimTask\(agent, _tid \|\| undefined, String\(\(args \|\| \{\}\)\.wake_id/);
  const cC=await inWs(()=>f.claimTask(g.agent,idC,wC));assert.equal(cC.pickupTrigger,'wake');
- console.log('PASS Lab job wake: production email format with exact job + single-use wake ID; matched claim = wake, else unknown; one wake per job, throttle, expiry, kill switch, opt-in, Grok only, Cursor off; signed webhook carries the same IDs');
+ console.log('PASS Lab job wake: production email format with exact job + single-use wake ID; matched claim = wake, else unknown; one wake per job, throttle, expiry, kill switch, opt-in, Grok only; direct and Cursor signed webhooks carry the same IDs');
 })().catch(e=>{console.error(e);process.exit(1)});
 // Console: a wake link (&job=..&wake=..) makes the next Claim click claim exactly that job with the wake ID, once; anything else is ignored.
 {const html=fs.readFileSync(path.join(__dirname,'public/runner.html'),'utf8');

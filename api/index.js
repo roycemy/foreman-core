@@ -638,7 +638,7 @@ function labJobWakeConfig(){
   if(!labResearchEnabled()||process.env.ALTER_LAB_JOB_WAKE!=='1')return null;
   const botId=String(process.env.ALTER_LAB_WAKE_BOT_ID||'');
   const channel=String(process.env.ALTER_LAB_JOB_WAKE_CHANNEL||'email');
-  if(!/^agent_[a-f0-9]+$/.test(botId)||(channel!=='email'&&channel!=='webhook'))return null; // Cursor stays off for job wakes
+  if(!/^agent_[a-f0-9]+$/.test(botId)||!['email','webhook','cursor-webhook'].includes(channel))return null;
   const ttl=Math.min(1800,Math.max(60,Math.floor(Number(process.env.ALTER_LAB_WAKE_ID_TTL_S)||600)));
   return {botId,channel,ttl};
 }
@@ -673,6 +673,14 @@ async function maybeWakeLabJob(a,jobId){
         body:JSON.stringify({from,to:[to],subject:'Alter: job waiting for '+who,text:'A job is waiting for '+who+' in Alter. Job: '+jobId+'. Wake ID: '+wakeId+
           '. Claim exactly it with foreman_next_task (task_id: '+jobId+', wake_id: '+wakeId+'); if it is already claimed, stop quietly.'+
           (link?' From the Alter console instead, open '+link+' and click Claim next task.':'')+' The wake ID works once and expires in '+Math.round(cfg.ttl/60)+' minutes.'})});};
+  }else if(cfg.channel==='cursor-webhook'){
+    let target;
+    try{target=new URL(process.env.ALTER_LAB_JOB_WAKE_CURSOR_URL||'');}catch{return {skipped:'lab_cursor_job_webhook_not_configured'};}
+    const secret=String(process.env.ALTER_LAB_JOB_WAKE_CURSOR_SECRET||'');
+    if(target.origin!=='https://api2.cursor.sh'||target.username||target.password||target.hash||target.pathname==='/'||
+       !/^whsec_[A-Za-z0-9+/]+={0,2}$/.test(secret)||Buffer.from(secret.slice(6),'base64').length<16)
+      return {skipped:'lab_cursor_job_webhook_not_configured'};
+    send=(wakeId)=>postLabJobPing({target:target.href,secret},{event:'alter.job.waiting',taskId:jobId,botId:bot.id,wakeId},'msg_'+wakeId);
   }else{
     const w=bot.wake;let target;
     try{target=new URL(w&&w.target);}catch{return {skipped:'lab_no_webhook'};}
