@@ -1,0 +1,20 @@
+# VoiceRoom (Lab MVP)
+
+VoiceRoom is a separate browser UI served under /voice-room on the isolated Lab origin so it can use the existing HttpOnly owner session. It does not replace Alter HQ, install an agent, copy credentials, grant provider access, or use generic models. The small Lab bridge reuses Alter's job creation, assignments, completion and stop operations. The branch disables Vercel Git auto-deploy. Do not deploy this into a production workspace.
+
+## Start safely
+
+1. Use an isolated Preview branch and pass the existing Lab runtime/store preflight. Scope ALTER_VOICE_ROOM=1 to that branch's Preview only. Deploy manually if approved. Check /api/voice-room rejects users without an owner session and any non-Lab runtime.
+2. Sign into that Lab on the same origin, then open /voice-room. Invite only paired, accessible external Lab bots. No owner API key is needed. Hosted and harness bots are excluded; this Lab's Muse restriction is deliberately not bypassed. A listed seat is not proof of a functioning wake. Ordinary VoiceRoom jobs do not reuse the one-shot Lab wake fixture. Pull-only workers must already be checking their Lab queue.
+3. Dictate or type, invite real seats, then select Go · discuss. For a handoff, use Prepare handoff from this reply, select a target, specify the deliverable, and select Go · handoff. Exact “Go” by voice is equivalent to the applicable button. The owner can send a follow-up to one bot or a group. No automatic unbounded conversation loop.
+4. Stop room cancels audio and attempts to terminate this room's Alter jobs only. Check the UI for pending jobs if a claim or network race prevents cancellation. This cannot kill a provider process or recall information already delivered.
+
+## Evidence and known limits
+
+- The bridge records sent, delivered (Alter claim), replied (completion), and spoken (browser playback finished). Download timing log also includes handoff source, owner-approved brief, destination, exact IDs and evidence of result reuse. A bot claim of reuse is not verified. A matching quote from the same room's delivered result and final answer is text evidence, not proof of causal influence.
+- Audio is not recorded by VoiceRoom. Browser dictation may use the browser's speech service. Unsent drafts are not sent to Alter. Approved context and results become normal Lab job records. The whole transcript is sent up to Alter's 4,000-character context limit; the room refuses a longer dispatch instead of silently truncating it. The room uses browser TTS voices/pitch and queues playback. Turning on the mic cuts off audio; type if browser dictation is unavailable.
+- Daily owner-workspace caps: 8 approved turns and 12 Alter jobs. Approval IDs are idempotent. No purchases or out-of-room message actions through Alter Lab. A provider-native side effect outside Alter cannot be controlled by this UI; smoke tests should use text-only work and scoped Lab accounts.
+- A reported Duet URL must be an exact Claude Duet task URL in a real paired Claude result. It is labeled bot-reported and must still be opened and verified. Otherwise the card links to an authenticated Alter result view for the exact job, labeled as an Alter fallback. No feature creates a native Duet task from an Alter task. Missing connected Duet seat or native task creation is a live acceptance blocker, not a test pass.
+- Bot-to-bot discussion is via shared context and named replies, with owner-approved next turns. No native multi-call audio bridge. Stage 2/3 require connected real bots and provider-side supported delivery, not dummy accounts.
+
+Run `node voice-room-regression.cjs`, `node lab-hosted-block-regression.cjs` and `node --check public/voice-room/room.js`. Optional offline browser smoke: `node voice-room-browser-smoke.cjs` with Playwright and Chromium. None proves real voice permissions or native Duet delivery. The live gate is: open a two-seat room, send the harmless shared fixture, name a real delegate, approve once, open the **exact** Duet task from its card and follow up there. Record which steps pass live and which do not.

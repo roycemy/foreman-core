@@ -2999,6 +2999,14 @@ if(path==='/authorization/demo'&&req.method==='GET'){res.setHeader('Cache-Contro
     }
     const sess = await getSession(req);
     if (!sess) return res.status(401).json({ error: 'auth', message: 'Sign in required' });
+    if(/^\/voice-room(?:\/|$)/.test(path)){
+      res.setHeader('Cache-Control','no-store');
+      if(!labResearchEnabled()||process.env.ALTER_VOICE_ROOM!=='1'||sess.ws==='legacy')return res.status(404).json({error:'voice_room_lab_only'});
+      if(req.method==='POST'&&req.headers.origin!=='https://'+req.headers.host)return res.status(403).json({error:'origin'});
+      const factory=require('../lib/voice-room.cjs');
+      const out=await als.run({ws:sess.ws},()=>factory({getJ,setJ,r,withJobLock,newTask,stopTask,listAgents,sha,jobDetail,enabled:labResearchEnabled})(req.method,path,body));
+      return res.status(out.status).json(out.body);
+    }
     if(path.startsWith('/botlink/'))return await botLinkOwnerRoutes(req,res,path,body,sess);
     if (path === '/funnel') { const f = await als.run({ ws: sess.ws }, () => funnel(sess.ws === 'legacy' ? null : sess.ws)); return /format=html/.test(req.url || '') ? res.setHeader('Content-Type', 'text/html; charset=utf-8').status(200).send(funnelHtml(f)) : res.json(f); }
     return await als.run({ ws: sess.ws }, () => routes(req, res, path, body, null));

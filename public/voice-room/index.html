@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>VoiceRoom · Alter Lab</title>
+<link rel="stylesheet" href="/voice-room/room.css"><script defer src="/voice-room/room.js"></script></head>
+<body>
+<header class="top"><div class="brand"><span class="mark" aria-hidden="true">◉</span><div><h1>VoiceRoom</h1><p>One room. Your assistants.</p></div></div><span class="badge">ALTER LAB ONLY</span></header>
+<main>
+<section class="stage" aria-labelledby="stage-title">
+ <div class="heading"><div><p class="eyebrow">YOUR ROUND TABLE</p><h2 id="stage-title">The room</h2></div><button id="start">Start room</button></div>
+ <p id="notice" role="status" aria-live="polite">Checking the Lab connection…</p>
+ <div id="seats" class="seats" aria-label="Assistant seats"></div>
+ <div class="deck"><div><p class="eyebrow">YOUR MICROPHONE</p><p id="mic-status">Off · typing is always available</p></div><button id="mic" class="secondary" aria-pressed="false">Turn mic on</button><button id="stop" class="danger">Stop room</button></div>
+ <details><summary>Timing log</summary><p>Delivered means the bot claimed the job, not just that it was queued. Spoken is recorded once playback finishes.</p><button id="export" class="secondary">Download timing log</button><ol id="timings"></ol></details>
+</section>
+<aside class="chat" aria-labelledby="chat-title">
+ <div class="heading"><div><p class="eyebrow">SHARED WITH SELECTED SEATS ON GO</p><h2 id="chat-title">Conversation</h2></div></div>
+ <div id="messages" class="messages" role="log" aria-label="Conversation history"></div>
+ <div id="job-detail" hidden></div>
+ <form id="compose">
+  <label for="draft">Your message</label><textarea id="draft" rows="3" maxlength="1200" placeholder="Brief the bots, or ask one of them to respond."></textarea>
+  <p class="hint">Messages stay local until Go. Browser dictation may use your browser’s speech service. No audio is recorded by VoiceRoom.</p>
+  <div class="actions"><button type="submit" id="go">Go · discuss</button><button type="button" id="plan" class="secondary">Prepare handoff</button></div>
+  <p id="limits" class="hint"></p>
+ </form>
+ <form id="handoff" hidden>
+  <label for="target">Assign to</label><select id="target"></select>
+  <label for="brief">Approve this exact deliverable</label><textarea id="brief" rows="3" maxlength="900" required></textarea>
+  <div class="actions"><button type="submit" id="execute">Go · handoff</button><button type="button" id="cancel-plan" class="secondary">Cancel</button></div>
+ </form>
+</aside>
+</main>
+</body></html>

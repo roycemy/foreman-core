@@ -2,7 +2,8 @@
   "git": {
     "deploymentEnabled": {
       "feat/work-visibility": false,
-      "feat/alter-lab-v0": false
+      "feat/alter-lab-v0": false,
+      "feat/voice-room-lab": false
     }
   },
   "redirects": [
@@ -19,6 +20,8 @@
     }
   ],
   "rewrites": [
+    { "source": "/voice-room", "destination": "/voice-room/index.html" },
+    { "source": "/voice-room/", "destination": "/voice-room/index.html" },
     {
       "source": "/api/waitlist",
       "destination": "/api/waitlist-signup"
