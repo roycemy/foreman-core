@@ -26,21 +26,95 @@ function conditionArgs(v) {
   return {required,seconds};
 }
 function createCapture(safeWrite, run) {
-  const seen = new Set(), tasks = new Map();
+  const seen = new Set(), tasks = new Map(), handoffs = new Map(), reports = new Map();
+  const lastContribution = new Map();
+  // Use the same raw excerpt limit as citation locating.
+  const maxExcerpt = 1000;
+  const normalize = text => String(text || '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&#(x?[0-9a-f]+);/gi, (m,n)=>{
+      const hex=n[0].toLowerCase()==='x', code=parseInt(hex?n.slice(1):n,hex?16:10);
+      return code>=32&&code<=0x10ffff?String.fromCodePoint(code):' ';
+    })
+    .replace(/&(amp|lt|gt|quot|apos|nbsp);/gi, (m,n)=>({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '})[n.toLowerCase()])
+    .replace(/\s+/g, ' ').trim().toLowerCase();
   function add(e) {
     if(seen.has(e.id))return;
     seen.add(e.id); safeWrite({runId:run, observedAt:now(), ...e});
   }
   function ingest(snapshot) {
-    if(!Array.isArray(snapshot.tasks)||!Array.isArray(snapshot.events))throw Error('Trace payload malformed.');
+    if(!Array.isArray(snapshot?.tasks)||!Array.isArray(snapshot?.events))throw Error('Trace payload malformed.');
+    for(const t of snapshot.tasks)tasks.set(t.id,t);
+    for(const e of snapshot.events){
+      // Preserve the original recipient, not the child record's potentially reassigned bot.
+      if(e.type==='handoff'&&e.taskId&&e.childTaskId&&e.toAgentId){
+        const key=e.taskId+':'+e.childTaskId;
+        if(!handoffs.has(key))handoffs.set(key,e);
+      }
+      if(e.type==='reported'&&e.taskId&&e.agentId&&e.id){
+        const notes=reports.get(e.taskId)||new Map();
+        notes.set(e.id,e); reports.set(e.taskId,notes);
+      }
+    }
     for(const t of snapshot.tasks){
-      tasks.set(t.id,t);
+      const root=tasks.get(t.parentId);
+      const handoff=root&&!root.parentId?handoffs.get(root.id+':'+t.id):null;
+      // The Lab policy pins one peer in the owner's root brief. This remains available if the handoff event ages out.
+      const peer=root&&root.childId===t.id?String(root.brief||'').match(/^Lab peer: (agent_[a-z0-9]+); exchange: (ask|delegate)$/mi)?.[1]:null;
+      const to=handoff?.toAgentId||peer||null;
+      const actualAssignee=t.assignee||null;
+      const misdelivered=!!(to&&actualAssignee&&actualAssignee!==to);
+      const intended=!!(to&&actualAssignee===to);
+      const isChild=!!(t.parentId&&root&&!root.parentId);
+      const queued=!!(isChild&&intended&&t.createdAt);
+      const claimed=!!(isChild&&intended&&t.startedAt);
+      if(isChild){
+        const contributionId='brief:'+t.id;
+        const brief=normalize(t.brief);
+        const raw=t.result||'';
+        const result=normalize(raw);
+        const echoesBrief=!!result&&brief.includes(result);
+        const namesId=text=>text.split(/[^a-z0-9_:]+/).includes(contributionId.toLowerCase());
+        const namesBrief=text=>(t.brief||'').length<=maxExcerpt&&brief.length>=10&&text.includes(brief);
+        const note=[...(reports.get(t.id)?.values()||[])].find(e=>{
+          if(e.agentId!==to)return false;
+          const text=normalize(e.text);
+          return namesId(text)||(!echoesBrief&&namesBrief(text));
+        });
+        const childResult=!!(intended&&!echoesBrief&&(namesId(result)||namesBrief(result)));
+        const claimed_used=!!(note||childResult);
+        // Use the entire retained child result as the excerpt. Never select a matching prefix.
+        const verified_used=!!(intended&&claimed&&!echoesBrief&&raw.length<=maxExcerpt&&result.length>=10
+          &&root.status==='done'&&normalize(root.result).includes(result));
+        const evidencePointer={childTaskId:t.id,handoffEventId:handoff?.id||null,
+          intendedPeerTaskId:!handoff&&peer?root.id:null,claimedUseEventId:note?.id||null,claimedUseTaskId:childResult?t.id:null,
+          verifiedUseTaskId:verified_used?root.id:null,verifiedExcerptSource:verified_used?'child_result':null};
+        const row={schema:1,type:'contribution',taskId:t.id,parentId:root.id,from:handoff?.agentId||t.createdBy||null,to,
+          contributionId,actualAssignee,queued,claimed,misdelivered,claimed_used,verified_used,evidencePointer};
+        const state=JSON.stringify(row), previous=lastContribution.get(t.id);
+        if(previous?.state!==state){
+          const revision=(previous?.revision||0)+1;
+          lastContribution.set(t.id,{state,revision});
+          add({id:'contribution:'+t.id+':'+revision,at:now(),...row});
+        }
+      }
       if(t.parentId&&t.brief)add({id:'brief:'+t.id,source:'task_record',at:t.createdAt,type:/^QA Lab ask:/i.test(t.title)?'ask':'delegate',taskId:t.id,parentId:t.parentId,from:t.createdBy,to:t.assignee,content:t.brief,context:t.context});
-      for(const [type,at] of [['offer',t.assignedAt||t.createdAt],['claim',t.startedAt],['finished',t.finishedAt]]){
+      // Keep the legacy offer/claim records, but emit no child delivery stamp without evidence of the intended recipient.
+      const claimAt=!t.parentId||claimed?t.startedAt:null;
+      const queuedAt=t.parentId?(queued?t.createdAt:null):t.createdAt;
+      for(const [type,at] of [['offer',t.assignedAt||t.createdAt],['queued',queuedAt],['claim',claimAt],['claimed',claimAt],['finished',t.finishedAt]]){
         if(at)add({id:type+':'+t.id+':'+at,source:'task_record',at,type,taskId:t.id,parentId:t.parentId,to:t.assignee,status:type==='finished'?t.status:undefined,content:type==='finished'?t.result:undefined});
       }
     }
-    for(const e of snapshot.events)add({...e,source:'alter_event'});
+    for(const e of snapshot.events){
+      add({...e,source:'alter_event'});
+      if(e.id&&e.type==='wake_sent'&&e.taskId&&e.at&&['email','webhook','cursor-webhook'].includes(e.channel)&&tasks.has(e.taskId)){
+        add({id:'relay_accepted:'+e.id,source:'alter_event',type:'relay_accepted',at:e.at,taskId:e.taskId,
+          parentId:tasks.get(e.taskId).parentId||null,to:e.agentId||null,channel:e.channel,wakeId:e.wakeId||null,evidencePointer:e.id});
+      }
+    }
   }
   return {add,ingest,tasks};
 }
