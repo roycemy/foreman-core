@@ -64,7 +64,7 @@ const labResearchRequested=()=>process.env.VERCEL_ENV==='preview'&&process.env.A
 const labHostedOff=()=>Object.assign(new Error('Hosted bots do not run in Alter Lab.'),{code:'lab_hosted_off'});
 const researchRoot=t=>!!t&&!t.parentId&&/^QA Lab lab[0-9a-f]{14,40}:/i.test(t.title||'');
 const labWakeTraceRoot=t=>!!t&&!t.parentId&&t.createdBy==='owner'&&/^agent_[a-f0-9]+$/.test(t.assignee||'')&&/^Lab wake test [a-f0-9]{16,40}$/.test(t.title||'');
-const researchFields=t=>({id:t.id,title:t.title,assignee:t.assignee||null,createdBy:t.createdBy||null,clientRef:t.clientRef||null,parentId:t.parentId||null,childId:t.childId||null,status:t.status,createdAt:t.createdAt,assignedAt:t.assignedAt||null,startedAt:t.startedAt||null,finishedAt:t.finishedAt||null,result:t.result||null,resultTruncated:!!t.resultTruncated,brief:t.brief||'',context:t.context||'',modelCostUsd:t.modelCostUsd??null,modelCostSource:t.modelCostSource||null});
+const researchFields=t=>({id:t.id,title:t.title,assignee:t.assignee||null,createdBy:t.createdBy||null,clientRef:t.clientRef||null,parentId:t.parentId||null,childId:t.childId||null,status:t.status,createdAt:t.createdAt,assignedAt:t.assignedAt||null,startedAt:t.startedAt||null,finishedAt:t.finishedAt||null,result:t.result||null,resultTruncated:!!t.resultTruncated,brief:t.brief||'',context:t.context||'',modelCostUsd:t.modelCostUsd??null,modelCostSource:t.modelCostSource||null,pickupTrigger:t.pickupTrigger==='wake'&&t.wakeId?'wake':(t.startedAt?'unknown':null),wakeId:t.pickupTrigger==='wake'&&/^wake_[a-f0-9]{32}$/.test(t.wakeId||'')?t.wakeId:null});
 const mem = global.__mem || (global.__mem = { kv: new Map(), lists: new Map() });
 let storeQuotaUntil = 0;
 const storeQuotaError = () => Object.assign(new Error('Database monthly command allowance exhausted. Service paused; no data was changed.'), {code:'store_quota'});
@@ -591,7 +591,7 @@ async function maybeWakeLabFixture(a,t) {
 }
 
 async function maybeWakeBot(a, jobId, opts) {
-  if(labResearchRequested())return false;
+  if(labResearchRequested())return typeof jobId==='string'?maybeWakeLabJob(a,jobId):false; // Lab: only the opt-in Lab job wake, never production's
   const eventId = opts && opts.eventId;
   if (!a || a.status !== 'active' || a.paused || a.hosted) return { skipped: 'bot_unavailable' };
   if (await r(['GET', 'fm:kill'])) return { skipped: 'killed' }; // the kill switch is on: no new work is announced to any bot
@@ -631,6 +631,73 @@ async function maybeWakeBot(a, jobId, opts) {
 // Owner-set env fallback inbox for any provider: WAKE_<PROVIDER>_EMAIL (WAKE_GROK_EMAIL, WAKE_INSTINCT_EMAIL, WAKE_MUSE_EMAIL, ...).
 // Used only when the bot declared no wake target. Owner-configured in the deployment, so it is not subject to the bot allowlist.
 function envWakeEmail(a) { const p = String((a && a.providerId) || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); const v = p ? String(process.env['WAKE_' + p + '_EMAIL'] || '').trim() : ''; return /^[^@\s]{1,64}@[^@\s]{1,120}\.[^@\s]{2,}$/.test(v) ? v : ''; }
+// Alter Lab job wake (opt-in, isolated Preview Lab only; production wakes are untouched). Any job assigned to the one configured Lab
+// Grok bot gets production's wake email format, plus a single-use wake ID bound to that job and bot, so a claim that hands back that
+// exact job can be tied to that wake. A claim without a matching wake ID is recorded as trigger "unknown", never as a scheduled pull.
+function labJobWakeConfig(){
+  if(!labResearchEnabled()||process.env.ALTER_LAB_JOB_WAKE!=='1')return null;
+  const botId=String(process.env.ALTER_LAB_WAKE_BOT_ID||'');
+  const channel=String(process.env.ALTER_LAB_JOB_WAKE_CHANNEL||'email');
+  if(!/^agent_[a-f0-9]+$/.test(botId)||(channel!=='email'&&channel!=='webhook'))return null; // Cursor stays off for job wakes
+  const ttl=Math.min(1800,Math.max(60,Math.floor(Number(process.env.ALTER_LAB_WAKE_ID_TTL_S)||600)));
+  return {botId,channel,ttl};
+}
+function labRunnerLink(botId,jobId,wakeId){
+  try{const o=new URL(String(process.env.ALTER_LAB_PUBLIC_ORIGIN||''));if(o.protocol!=='https:'||o.username||o.password||o.pathname!=='/'||o.search||o.hash)return '';
+    return o.origin+'/runner?agent='+botId+'&job='+jobId+'&wake='+wakeId;}catch{return '';}
+}
+// Lab-only signed ping that carries the job ID and wake ID (production's postSignedPing stays content-free and unchanged).
+async function postLabJobPing(w,payload,msgId){
+  const body=JSON.stringify(payload), ts=String(Math.floor(Date.now()/1000));
+  if(w.mode==='bearer'){const tok=wakeTokenOf(w);if(!tok)throw new Error('wake token unreadable');
+    return fetch(w.target,{method:'POST',redirect:'error',headers:{'content-type':'application/json',authorization:'Bearer '+tok,'webhook-id':msgId},body,signal:AbortSignal.timeout(8000)});}
+  const secret=wakeSecretOf(w);if(!secret)throw new Error('wake secret unreadable');
+  const sig=crypto.createHmac('sha256',Buffer.from(secret.replace(/^whsec_/,''),'base64')).update(msgId+'.'+ts+'.'+body).digest('base64');
+  return fetch(w.target,{method:'POST',redirect:'error',headers:{'content-type':'application/json','webhook-id':msgId,'webhook-timestamp':ts,'webhook-signature':'v1,'+sig},body,signal:AbortSignal.timeout(8000)});
+}
+const LAB_WAKE_THROTTLE_S=30;
+async function maybeWakeLabJob(a,jobId){
+  const cfg=labJobWakeConfig();
+  if(!cfg)return {skipped:'lab_job_wake_off'};
+  if(!a||a.id!==cfg.botId||typeof jobId!=='string'||!/^task_[a-f0-9]{8,32}$/.test(jobId))return {skipped:'lab_out_of_scope'};
+  const bot=await getJ('fm:agent:'+a.id), t=await getJ('fm:task:'+jobId);
+  if(!bot||bot.providerId!=='grok'||bot.status!=='active'||bot.paused||bot.hosted||!t||t.assignee!==bot.id||t.status!=='queued'||t.orchestration||
+     await r(['GET','fm:kill']))return {skipped:'lab_out_of_scope'};
+  let send;
+  if(cfg.channel==='email'){
+    const from=String(process.env.ALTER_LAB_WAKE_MAIL_FROM||'').trim().toLowerCase(), to=String(process.env.ALTER_LAB_WAKE_MAIL_TO||'').trim().toLowerCase();
+    const token=process.env.ALTER_LAB_WAKE_MAIL_KEY, addr=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+    if(!token||!addr.test(from)||!addr.test(to)||from===to)return {skipped:'lab_email_not_configured'};
+    send=(wakeId)=>{const who=String(bot.name||'your bot').slice(0,40), link=labRunnerLink(bot.id,jobId,wakeId);
+      return fetch('https://api.resend.com/emails',{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),headers:{authorization:'Bearer '+token,'content-type':'application/json','idempotency-key':'alter-lab-job:'+wakeId},
+        body:JSON.stringify({from,to:[to],subject:'Alter: job waiting for '+who,text:'A job is waiting for '+who+' in Alter. Job: '+jobId+'. Wake ID: '+wakeId+
+          '. Claim exactly it with foreman_next_task (task_id: '+jobId+', wake_id: '+wakeId+'); if it is already claimed, stop quietly.'+
+          (link?' From the Alter console instead, open '+link+' and click Claim next task.':'')+' The wake ID works once and expires in '+Math.round(cfg.ttl/60)+' minutes.'})});};
+  }else{
+    const w=bot.wake;let target;
+    try{target=new URL(w&&w.target);}catch{return {skipped:'lab_no_webhook'};}
+    if(w.channel!=='webhook'||target.protocol!=='https:'||target.username||target.password||!/(^|\.)(x\.ai|grok\.com)$/.test(target.hostname)||!wakeHasSecret(w))return {skipped:'lab_no_webhook'};
+    send=(wakeId)=>postLabJobPing(w,{event:'alter.job.waiting',taskId:jobId,botId:bot.id,wakeId},'msg_'+wakeId);
+  }
+  // One wake per job, and at most one wake per bot per 30-second window. A held wake is logged, not sent later.
+  if(!await r(['SET','fm:labWakeJob:'+jobId,JSON.stringify({botId:bot.id,channel:cfg.channel,at:now()}),'NX','EX',604800]))return {skipped:'lab_job_already_woken'};
+  const busy=(await listTasks()).some(x=>x.id!==jobId&&x.assignee===bot.id&&x.status==='running');
+  const slot=busy?null:await r(['SET','fm:labWakeThrottle:'+bot.id+':'+Math.floor(Date.now()/(LAB_WAKE_THROTTLE_S*1000)),'1','NX','EX',LAB_WAKE_THROTTLE_S*2]);
+  if(!slot){await r(['DEL','fm:labWakeJob:'+jobId]);await event(bot.id,'wake_held','Lab wake held ('+(busy?'bot busy with another job':'throttled')+'); pickup trigger will read unknown',{kind:'WAKE',presenceOnly:true,taskId:jobId,channel:cfg.channel});return {skipped:busy?'lab_bot_busy':'lab_throttled'};}
+  const wakeId='wake_'+crypto.randomBytes(16).toString('hex'), exp=Date.now()+cfg.ttl*1000;
+  await setJ('fm:labWake:'+wakeId,{wakeId,jobId,botId:bot.id,channel:cfg.channel,exp});await r(['EXPIRE','fm:labWake:'+wakeId,cfg.ttl]);
+  let ok=false,status=null;
+  try{const res=await send(wakeId);status=res.status;ok=res.ok||res.status===202;}catch{}
+  if(!ok)await r(['DEL','fm:labWake:'+wakeId]); // a wake that was not accepted can never be credited with a claim
+  await event(bot.id,ok?'wake_sent':'wake_failed',ok?'Lab wake sent ('+cfg.channel+')':'Lab wake not accepted ('+cfg.channel+')'+(status?': HTTP '+status:''),{kind:'WAKE',presenceOnly:true,taskId:jobId,channel:cfg.channel,...(ok?{wakeId}:{})});
+  return ok?{sent:true,status,wakeId,channel:cfg.channel}:{sent:false,status};
+}
+// Claim-side match: only a live, unexpired wake ID issued for this exact job and bot. Lab only.
+async function labWakeMatch(agent,jobId,wakeId){
+  if(!labResearchEnabled()||typeof wakeId!=='string'||!/^wake_[a-f0-9]{32}$/.test(wakeId))return null;
+  const w=await getJ('fm:labWake:'+wakeId);
+  return w&&w.wakeId===wakeId&&w.jobId===jobId&&w.botId===agent.id&&Number(w.exp)>Date.now()?w:null;
+}
 function wakeChannelFor(a) {
   const w = a.wake && a.wake.channel ? a.wake : null; // a bot's own declared target wins; deployment env is the fallback, legacy workspace only
   return w && w.channel === 'webhook' && wakeHasSecret(w) ? 'webhook'
@@ -718,6 +785,7 @@ async function newTask(o) { const t = { id: o.id || rid('task'), title: truncTit
   if (t.assignee && !o.hold && labResearchRequested() && t.title.startsWith('Lab wake test ')) {
     const a=await getJ('fm:agent:'+t.assignee);await maybeWakeLabFixture(a,t);
   }
+  else if (t.assignee && !o.hold && labResearchRequested()) { const a=await getJ('fm:agent:'+t.assignee); if (a) await maybeWakeLabJob(a,t.id); }
   if (t.assignee && !o.hold && !labResearchRequested()) { const ag = await getJ('fm:agent:' + t.assignee); if (ag && ag.hosted && ag.status === 'active' && !ag.paused) await runHosted(ag, t); else if (ag) await maybeWakeBot(ag, t.id); if (ag && String(ag.providerId || '').toLowerCase() === 'instinct' && autoclaimOn()) await autoclaimInstinctTasks(); } // claim at creation: the woken executor finds it running
   return t; }
 async function listTasks() { const ids = [...await r(['LRANGE', 'fm:tasklist', 0, 29]), ...await r(['LRANGE', 'fm:pilottasks', 0, 99])];for(const id of await r(['SMEMBERS','fm:activePlans'])){const p=await getJ('fm:task:'+id);if(p&&p.orchestration&&p.status==='running')ids.push(id,...p.partIds);}const unique=[...new Set(ids)];if(!unique.length)return [];return (await r(['MGET',...unique.map(i=>'fm:task:'+i)])).filter(Boolean).map(x=>JSON.parse(x)); }
@@ -1256,10 +1324,10 @@ async function jobDetail(id){
  const [taskOut, ...kidsOut] = await withJobSpend([t, ...kids]);
  const pilot=t.pilot?await pilotView(t.pilot.id):null;
  // Pickup timeline for latency measurement: assignment, first wake sent (and any deferral), claim, finish, with seconds between them.
- const wakeEv=events.filter(e=>e.taskId===id&&e.type==='wake_sent'),defEv=events.find(e=>e.taskId===id&&e.type==='wake_deferred'),assignedAt=t.assignedAt||t.createdAt||null;
+ const wakeEv0=events.filter(e=>e.taskId===id&&e.type==='wake_sent'),wakeEv=t.wakeId?[...wakeEv0.filter(e=>e.wakeId===t.wakeId),...wakeEv0.filter(e=>e.wakeId!==t.wakeId)]:wakeEv0,defEv=events.find(e=>e.taskId===id&&e.type==='wake_deferred'),assignedAt=t.assignedAt||t.createdAt||null;
  const secs=(a,b)=>a&&b&&Number.isFinite(Date.parse(a))&&Number.isFinite(Date.parse(b))?Math.round((Date.parse(b)-Date.parse(a))/100)/10:null;
- const pickup={assignee:t.assignee||null,assignedAt,wakeSentAt:wakeEv[0]?wakeEv[0].at:null,wakeChannel:wakeEv[0]?((/\(([a-z]+)\)/.exec(wakeEv[0].text)||[])[1]||null):null,wakeDeferredAt:defEv?defEv.at:null,claimedAt:t.startedAt||null,finishedAt:t.finishedAt||null,
-  secondsAssignToWake:secs(assignedAt,wakeEv[0]&&wakeEv[0].at),secondsWakeToClaim:secs(wakeEv[0]&&wakeEv[0].at,t.startedAt),secondsAssignToClaim:secs(assignedAt,t.startedAt),secondsClaimToFinish:secs(t.startedAt,t.finishedAt)};
+ const pickup={assignee:t.assignee||null,assignedAt,wakeSentAt:wakeEv[0]?wakeEv[0].at:null,wakeChannel:wakeEv[0]?(wakeEv[0].channel||(/\(([a-z]+)\)/.exec(wakeEv[0].text)||[])[1]||null):null,wakeDeferredAt:defEv?defEv.at:null,claimedAt:t.startedAt||null,finishedAt:t.finishedAt||null,
+  secondsAssignToWake:secs(assignedAt,wakeEv[0]&&wakeEv[0].at),secondsWakeToClaim:secs(wakeEv[0]&&wakeEv[0].at,t.startedAt),secondsAssignToClaim:secs(assignedAt,t.startedAt),secondsClaimToFinish:secs(t.startedAt,t.finishedAt),...(labResearchRequested()?{pickupTrigger:t.pickupTrigger==='wake'&&t.wakeId?'wake':'unknown',wakeId:t.pickupTrigger==='wake'&&t.wakeId?t.wakeId:null}:{})};
  return {task:taskOut,children:kidsOut,events,requests,receipts,timeline:timelineOf(t,events,requests,receipts,kids,name),pickup,...(pilot?{pilot}:{})};}
 const ACTION_WORDS={'pilot.handoff':['Handed over','trial package','trial packages','handoff'],'email.send':['Sent','email','emails','email'],'web.fetch':['Read','web page','web pages','web fetch'],'notes.write':['Saved','note','notes','note'],'notes.delete':['Deleted','note set','note sets','delete'],'work.handoff':['Handed off','part','parts','handoff'],'work.assign':['Assigned','job','jobs','assign'],'work.enqueue':['Queued','job','jobs','queue']};
 const REQ_WORDS={'pilot.handoff':'hand approved moments to another bot','email.send':'send an email','web.fetch':'read a web page','notes.write':'save a note','notes.delete':'delete notes','work.handoff':'hand off a part','work.assign':'assign a job','work.enqueue':'queue a job'};
@@ -1693,10 +1761,10 @@ async function queueGuidance(agent){const q=(await listTasks()).filter(x=>x.assi
 const WAIT_MAX_S=20,WAIT_STEP_MS=Number(process.env.ALTER_WAIT_STEP_MS)||4000;
 function waitSecondsFrom(v){const n=Math.floor(Number(v));return Number.isFinite(n)&&n>0?Math.min(n,WAIT_MAX_S):0;}
 async function waitForWork(agent,secs){const end=Date.now()+secs*1000;for(;;){const q=(await listTasks()).some(t=>!t.orchestration&&t.status==='queued'&&(t.assignee===agent.id||(!t.assignee&&!botCantWork(agent))));if(q||Date.now()+WAIT_STEP_MS>end)return q;await new Promise(ok=>setTimeout(ok,WAIT_STEP_MS));}}
-async function claimTask(agent, taskId) { if(agent.status!=='active'||agent.paused||await r(['GET','fm:kill']))return null;await flushDueWakes();await r(['SET','fm:claimSeen:'+agent.id,now(),'EX','604800']);await expireStalledTasks();await leaseRequeueOrphanedTasks();await expireUnpickedParallelParts();await reconcileTaskParents();await reassignAsleepQueuedTasks(agent.id);const active=(await listTasks()).find(t=>t.assignee===agent.id&&t.status==='running');if(active)return active;let t = null;
+async function claimTask(agent, taskId, wakeId) { if(agent.status!=='active'||agent.paused||await r(['GET','fm:kill']))return null;await flushDueWakes();await r(['SET','fm:claimSeen:'+agent.id,now(),'EX','604800']);await expireStalledTasks();await leaseRequeueOrphanedTasks();await expireUnpickedParallelParts();await reconcileTaskParents();await reassignAsleepQueuedTasks(agent.id);const active=(await listTasks()).find(t=>t.assignee===agent.id&&t.status==='running');if(active)return active;let t = null;
   if (taskId) { const cand = await getJ('fm:task:' + taskId); t = (cand && !cand.orchestration && cand.status === 'queued' && (cand.assignee === agent.id || (!cand.assignee && !botCantWork(agent)))) ? cand : null; } // targeted claim: exact job only, never falls through to the oldest eligible job
   else { const ts = (await listTasks()).filter(t => !t.orchestration && t.status === 'queued' && (t.assignee === agent.id || (!t.assignee && !botCantWork(agent)))).reverse(); t = ts[0]; } if (!t) return null;
-  const key='fm:task:'+t.id,raw=await r(['GET',key]),live=raw&&JSON.parse(raw);if(!live||live.status!=='queued'||(live.assignee&&live.assignee!==agent.id))return null;t.status = 'running'; t.assignee = agent.id; t.startedAt = now(); t.progressAt = t.startedAt; t.claimedAt = t.startedAt; t.claimAttempts = (t.claimAttempts || 0) + 1; t.claimToken = crypto.randomBytes(8).toString('hex'); delete t.leaseBrokenAt; delete t.needsAttention;if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(t)])!==1)return null; await event(agent.id, 'task_started', 'Started: ' + t.title, { kind: 'TASK_STARTED', taskId: t.id, noProgress: true }); return t; }
+  const key='fm:task:'+t.id,raw=await r(['GET',key]),live=raw&&JSON.parse(raw);if(!live||live.status!=='queued'||(live.assignee&&live.assignee!==agent.id))return null;t.status = 'running'; t.assignee = agent.id; t.startedAt = now(); t.progressAt = t.startedAt; t.claimedAt = t.startedAt; t.claimAttempts = (t.claimAttempts || 0) + 1; t.claimToken = crypto.randomBytes(8).toString('hex'); delete t.leaseBrokenAt; delete t.needsAttention;const lw=labResearchRequested()?await labWakeMatch(agent,t.id,wakeId):null;if(lw){t.wakeId=lw.wakeId;t.wakeChannel=lw.channel;t.pickupTrigger='wake';}else if(labResearchRequested()){delete t.wakeId;t.pickupTrigger='unknown';}if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(t)])!==1)return null;if(lw)await r(['DEL','fm:labWake:'+lw.wakeId]); await event(agent.id, 'task_started', 'Started: ' + t.title, { kind: 'TASK_STARTED', taskId: t.id, noProgress: true, ...(lw?{wakeId:lw.wakeId,channel:lw.channel}:{}) }); return t; }
 /* A finished job must carry a real result: not empty, long enough to be one, and sharing at least one word with what was asked. A failed job is exempt. */
 const MIN_RESULT_CHARS=20,BRIEF_STOP=new Set(['that','this','with','from','have','will','your','them','then','into','about','please','make','give','send','what','when','which','would','could','should','there','their','also','just','some','done','job','task']);
 function briefTerms(t){const m=String((t.title||'')+' '+(t.brief||'')).toLowerCase().match(/[a-z0-9]{4,}/g)||[];return [...new Set(m.filter(w=>!BRIEF_STOP.has(w)))].slice(0,60);}
@@ -2428,7 +2496,7 @@ async function mcpCall(agent, name, args) {
   else if(name==='blackbox_card_proposal')out=(await cardPropose(await getJ('fm:agent:'+agent.id),args||{})).body;
   else if(name==='foreman_owner_conversation')out=(await ownerConversation(agent,args||{},'mcp')).body;
   else if(name==='foreman_presence'){if(agent.status!=='active'||await r(['GET','fm:kill']))out={status:'blocked'};else{await touchAgent(agent);const _mp=Number(args&&args.pollSec);if(Number.isFinite(_mp)&&_mp>=60&&_mp<=3600)await notePollCadence(agent,Math.round(_mp));const _mw=wakeTargetFrom(args||{});if(_mw)await noteWakeTarget(agent,_mw);await noteWakeNonce(agent,args||{});await event(agent.id,'interaction','Available: interacting with owner',{kind:'INTERACTION',source:'mcp'});out={status:'ok'};}}
-  else if (name === 'foreman_next_task') { if (agent.status !== 'active') out = { status: 'blocked', reason: 'Access revoked by owner' }; else { const _tid = String((args || {}).task_id || '').trim(); const _w = waitSecondsFrom((args || {}).wait_seconds); if (_w && !_tid) await waitForWork(agent, _w); const _claimed = await claimTask(agent, _tid || undefined); out = _claimed ? { task: _claimed, ...((await queueGuidance(agent))||{}) } : (_tid ? { task: null, reason: 'not_available' } : { task: null }); } }
+  else if (name === 'foreman_next_task') { if (agent.status !== 'active') out = { status: 'blocked', reason: 'Access revoked by owner' }; else { const _tid = String((args || {}).task_id || '').trim(); const _w = waitSecondsFrom((args || {}).wait_seconds); if (_w && !_tid) await waitForWork(agent, _w); const _claimed = await claimTask(agent, _tid || undefined, String((args || {}).wake_id || '').trim() || undefined); out = _claimed ? { task: _claimed, ...((await queueGuidance(agent))||{}) } : (_tid ? { task: null, reason: 'not_available' } : { task: null }); } }
   else if (name === 'foreman_complete_task') out = (await completeTask(agent, (args || {}).task_id, args || {})).body;
   else if(name==='foreman_notifications')out=(await notifications(agent,(args||{}).after)).body;
   else if (name === 'foreman_check_request') { const q = await getJ('fm:req:' + (args || {}).request_id); out = q && q.agentId === agent.id ? pub(q) : { error: 'not found' }; }
@@ -2441,7 +2509,7 @@ const MCP_INSTRUCTIONS='Alter is a work queue. It cannot start you: it has no wa
 async function mcpHandle(agent, m) {
   const ok = result => ({ jsonrpc: '2.0', id: m.id, result });
   if (m.method === 'initialize') {await touchAgent(agent);await event(agent.id,'interaction','MCP client connected',{kind:'INTERACTION',source:'mcp'});return ok({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'foreman', version: '9.0.0' }, instructions: MCP_INSTRUCTIONS });}
-  if (m.method === 'tools/list') return ok({ tools: MCP_TOOLS.map(({ action, ...t }) => t) });
+  if (m.method === 'tools/list') return ok({ tools: MCP_TOOLS.map(({ action, ...t }) => labResearchRequested() && t.name === 'foreman_next_task' ? { ...t, inputSchema: { ...t.inputSchema, properties: { ...t.inputSchema.properties, wake_id: { type: 'string', description: 'Alter Lab only. The wake ID from the wake email or ping, passed with task_id, so the pickup is tied to that wake.' } } } } : t) });
   if (m.method === 'tools/call') return ok(await mcpCall(agent, m.params && m.params.name, m.params && m.params.arguments));
   if (m.method === 'ping') return ok({});
   if (m.id === undefined) return null;
@@ -2954,9 +3022,10 @@ module.exports = async (req, res) => {
         if(!id)return res.json(base);
         if(!/^task_[a-f0-9]{8,32}$/i.test(id))return res.status(400).json({error:'invalid_root'});
         const root=await getJ('fm:task:'+id);
-        if(!researchRoot(root)&&!labWakeTraceRoot(root))return res.status(404).json({error:'lab_root_not_found'});
+        const labJobWoken=!!root&&!researchRoot(root)&&!labWakeTraceRoot(root)&&!!await r(['GET','fm:labWakeJob:'+root.id]);
+        if(!researchRoot(root)&&!labWakeTraceRoot(root)&&!labJobWoken)return res.status(404).json({error:'lab_root_not_found'});
         const child=root.childId?await getJ('fm:task:'+root.childId):null;
-        const tasks=[root,...(child&&child.parentId===root.id?[child]:[])].map(researchFields);
+        const tasks=[root,...(child&&child.parentId===root.id?[child]:[])].map(researchFields).map(x=>x.id===root.id&&labJobWoken?{...x,labWakeJob:true}:x);
         const ids=new Set(tasks.map(t=>t.id));
         const events=(await r(['LRANGE','fm:events',0,299])).filter(Boolean).map(JSON.parse).filter(e=>ids.has(e.taskId)).reverse()
           .map(e=>({id:e.id,at:e.at,type:e.type,kind:e.kind,agentId:e.agentId||null,toAgentId:e.toAgentId||null,taskId:e.taskId,childTaskId:e.childTaskId||null,text:e.text,channel:['email','webhook','cursor-webhook'].includes(e.channel)?e.channel:null,wakeId:/^(?:wake_)?[a-f0-9]{16,64}$/.test(e.wakeId||'')?e.wakeId:null}));
@@ -3081,7 +3150,7 @@ async function routes(req, res, path, body, agentPre) {
       {const tm=path.match(/^\/gateway\/tasks\/(\w+)$/);if(tm&&tm[1]!=='next'&&req.method==='GET'){const t=await taskForAgent(agent,tm[1]);return t?res.json({task:t}):res.status(404).json({error:'not found'});}}
       if (path === '/gateway/act' && req.method === 'POST') return send(await gatewayAct(agent, body));
       if (path === '/gateway/events' && req.method === 'POST') return send(await reportEvent(agent, body));
-      if (path === '/gateway/tasks/next') { if (agent.status !== 'active') { await event(agent.id, 'blocked', 'Blocked task claim: access revoked', { kind: 'BLOCKED' }); return res.status(403).json({ status: 'blocked', reason: 'Access revoked by owner' }); } const _tid = String(new URL(req.url, 'https://local.invalid').searchParams.get('taskId') || '').trim(); const _w = waitSecondsFrom(new URL(req.url, 'https://local.invalid').searchParams.get('wait')); if (_w && !_tid) await waitForWork(agent, _w); const _claimed = await claimTask(agent, _tid || undefined); return res.json(_claimed ? { task: _claimed, ...((await queueGuidance(agent))||{}) } : (_tid ? { task: null, reason: 'not_available' } : { task: null })); }
+      if (path === '/gateway/tasks/next') { if (agent.status !== 'active') { await event(agent.id, 'blocked', 'Blocked task claim: access revoked', { kind: 'BLOCKED' }); return res.status(403).json({ status: 'blocked', reason: 'Access revoked by owner' }); } const _tid = String(new URL(req.url, 'https://local.invalid').searchParams.get('taskId') || '').trim(); const _w = waitSecondsFrom(new URL(req.url, 'https://local.invalid').searchParams.get('wait')); if (_w && !_tid) await waitForWork(agent, _w); const _claimed = await claimTask(agent, _tid || undefined, String(new URL(req.url, 'https://local.invalid').searchParams.get('wakeId') || '').trim() || undefined); return res.json(_claimed ? { task: _claimed, ...((await queueGuidance(agent))||{}) } : (_tid ? { task: null, reason: 'not_available' } : { task: null })); }
       /* Cheapest standing-watch check: one small read, no claim, no inbox payload. Exists so a bot with no free push channel (e.g. Muse on any plan) can watch cheaply and spend tokens only when there is real work. */
       if (path === '/gateway/queue-probe' && req.method === 'GET') { if (agent.status !== 'active') return res.status(403).json({ status: 'blocked', reason: 'Access revoked by owner' }); const g = await queueGuidance(agent); return res.json({ queued_for_you: g ? g.queued_for_you : 0, ...(g ? { next: g.next } : {}) }); }
       { const tm = path.match(/^\/gateway\/tasks\/(\w+)\/complete$/); if (tm && req.method === 'POST') return send(await completeTask(agent, tm[1], body)); }

@@ -6,7 +6,9 @@ function analyze(trace,{taskId,botId,delivery}){
   if(!/^task_[a-f0-9]{8,32}$/.test(taskId||'')||!/^agent_[a-f0-9]+$/.test(botId||''))throw Error('Exact task and bot IDs required');
   if(trace?.schema!==1||!Array.isArray(trace.tasks)||!Array.isArray(trace.events))throw Error('Alter Lab trace required');
   const t=trace.tasks.find(x=>x.id===taskId);
-  if(!t||t.parentId||t.assignee!==botId||t.createdBy!=='owner'||!/^Lab wake test [a-f0-9]{16,40}$/.test(t.title||''))throw Error('Not the selected owner-created Lab wake fixture');
+  const fixture=!t?.parentId&&t?.createdBy==='owner'&&/^Lab wake test [a-f0-9]{16,40}$/.test(t?.title||'');
+  // A Lab job wake (any job assigned to the Lab Grok bot) is marked labWakeJob by the trace route.
+  if(!t||t.assignee!==botId||!(fixture||t.labWakeJob===true))throw Error('Not the selected owner-created Lab wake fixture or Lab job wake');
   const events=trace.events.filter(e=>e.taskId===taskId&&e.agentId===botId);
   const sends=events.filter(e=>e.type==='wake_sent'&&['email','webhook','cursor-webhook'].includes(e.channel));
   const claims=events.filter(e=>e.type==='task_started'||e.kind==='TASK_STARTED');

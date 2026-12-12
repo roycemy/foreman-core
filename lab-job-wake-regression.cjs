@@ -1,0 +1,111 @@
+'use strict';
+// Alter Lab job wake: an owner job assigned to the configured Lab Grok bot sends production's wake email (exact job ID + a single-use
+// wake ID) through the Lab-only mail settings; a claim that hands back that exact job with that wake ID records trigger "wake";
+// any other claim records "unknown". Also: one wake per job, a per-bot throttle, a signed webhook that carries the same IDs,
+// fail-closed outside isolated Lab, and no production wake env used. Runs the real API in a VM on the in-memory store.
+const fs=require('fs'),vm=require('vm'),path=require('path'),assert=require('assert'),crypto=require('crypto');
+let off=0;class FD extends Date{constructor(...a){if(a.length)super(...a);else super(Date.now()+off)}static now(){return Date.now()+off}}
+const API=path.join(__dirname,'api/index.js');
+const src='Date=FD;'+fs.readFileSync(API,'utf8')+'\nlabResearchEnabled=()=>globalThis.__labOn;\nmodule.exports.t={setJ,getJ,sha,als,createAgent,claimTask,maybeWakeLabJob,listTasks,r};';
+const env={VERCEL_ENV:'preview',ALTER_LAB_RESEARCH:'1',ALTER_LAB_JOB_WAKE:'1',ALTER_LAB_WAKE_MAIL_FROM:'lab@mail.example',ALTER_LAB_WAKE_MAIL_TO:'grok-inbox@example.net',ALTER_LAB_WAKE_MAIL_KEY:'mock-only',ALTER_LAB_PUBLIC_ORIGIN:'https://lab.example',ALTER_QA_KEY:'qa-mock-only'};
+let sent=[];const fetchMock=async(url,opts)=>{sent.push({url,opts});off+=1500;return {ok:true,status:url==='https://api.resend.com/emails'?200:202,json:async()=>({})};};
+const ctx={FD,require:require('module').createRequire(API),module:{exports:{}},process:{env},global:{},console:{log(){},warn(){},error(){}},fetch:fetchMock,setTimeout,clearTimeout,URL,AbortSignal,Buffer};
+ctx.globalThis=ctx;ctx.__labOn=true;
+vm.runInNewContext(src,Object.assign(ctx,{__alterTestEvidenceOff:true}));const h=ctx.module.exports,f=h.t;const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
+async function http(method,url,{key,cookie,body,qa}={}){let o;const headers={host:'localhost',origin:'http://localhost',...(qa?{'x-alter-qa':qa}:{})};if(key)headers.authorization='Bearer '+key;if(cookie)headers.cookie='fm_sess='+cookie;const res={setHeader(){},status(c){this.code=c;return this},json(j){o={code:this.code||200,j}},send(b){o={code:this.code||200,j:b}},end(){o={code:this.code||204}}};await h({method,url,headers,body:body||{}},res);return o;}
+const ws='ws_labjob',inWs=fn=>f.als.run({ws},fn);
+const newJob=async(title,assignee)=>{const t=await http('POST','/api/tasks',{cookie:'ck',body:{title,assignee}});return (t.j.task||t.j).id;};
+const emailFor=id=>sent.filter(x=>x.url==='https://api.resend.com/emails').map(x=>JSON.parse(x.opts.body)).filter(b=>b.text.includes(id));
+const wakeIdIn=text=>(/Wake ID: (wake_[a-f0-9]{32})/.exec(text)||[])[1];
+const complete=async(key,id)=>{off+=2000;const c=await http('POST','/api/gateway/tasks/'+id+'/complete',{key,body:{result:'Done: finished the lab job and reported the result.'}});assert.equal(c.code,200,JSON.stringify(c.j));};
+(async()=>{
+ await f.setJ('gl:user:'+sha('o@lab.example'),{id:'u',email:'o@lab.example',ws});await f.setJ('gl:sess:'+sha('ck'),{uid:'u',email:'o@lab.example',ws});await f.r(['SET','gl:legacy-owner','o@lab.example']);
+ const g=await inWs(()=>f.createAgent('Grok Bot','x','grok',false,{preset:'balanced'}));const other=await inWs(()=>f.createAgent('Other Bot','x','custom',false,{preset:'balanced'}));
+ env.ALTER_LAB_WAKE_BOT_ID=g.agent.id;
+ for(const k of ['RESEND_API_KEY','WAKE_EMAIL_FROM'])assert.ok(!env[k],'no production wake env in Lab');
+
+ // 1. Email: production format, exact job ID, single-use wake ID, runner link, Lab-only mail settings. Never the job brief.
+ const id1=await newJob('Summarize the Lab notes',g.agent.id);
+ const [m1]=emailFor(id1);assert.ok(m1,'wake email sent for an ordinary assigned Lab job');
+ assert.equal(m1.subject,'Alter: job waiting for Grok Bot');assert.deepEqual(m1.to,['grok-inbox@example.net']);assert.equal(m1.from,'lab@mail.example');
+ const w1=wakeIdIn(m1.text);assert.ok(w1,'wake ID in the email');
+ assert.ok(m1.text.includes('foreman_next_task (task_id: '+id1+', wake_id: '+w1+')'));
+ assert.ok(m1.text.includes('https://lab.example/runner?agent='+g.agent.id+'&job='+id1+'&wake='+w1));
+ assert.ok(!m1.text.includes('Summarize the Lab notes'),'no job details in the wake');
+ assert.equal(sent.filter(x=>x.url==='https://api.resend.com/emails').length,1);
+ const hdr=sent[0].opts.headers;assert.equal(hdr.authorization,'Bearer mock-only');assert.equal(hdr['idempotency-key'],'alter-lab-job:'+w1);
+
+ // 2. A wrong wake ID, or the right wake ID for another job, never matches. The exact matching claim records trigger "wake" and consumes it.
+ off+=4000;
+ const c1=await http('GET','/api/gateway/tasks/next?taskId='+id1+'&wakeId='+w1,{key:g.key});
+ assert.equal(c1.j.task.id,id1);assert.equal(c1.j.task.pickupTrigger,'wake');assert.equal(c1.j.task.wakeId,w1);assert.equal(c1.j.task.wakeChannel,'email');
+ assert.equal(await inWs(()=>f.getJ('fm:labWake:'+w1)),null,'wake ID consumed on the matching claim');
+ await complete(g.key,id1);
+ const p1=(await http('GET','/api/jobs/'+id1,{cookie:'ck'})).j.pickup;
+ assert.equal(p1.pickupTrigger,'wake');assert.equal(p1.wakeId,w1);assert.equal(p1.wakeChannel,'email');for(const k of ['assignedAt','wakeSentAt','claimedAt','finishedAt'])assert.ok(p1[k],k);
+
+ // 3. Trace + report: the trace route reads the Lab job, and the report credits the matched wake ID.
+ const tr=await http('GET','/api/qa-lab-trace?root='+id1,{qa:'qa-mock-only'});assert.equal(tr.code,200,JSON.stringify(tr.j));
+ {const {analyze}=require('./qa/lab-wake-report.cjs');
+   assert.equal(tr.j.tasks[0].labWakeJob,true);assert.equal(tr.j.tasks[0].pickupTrigger,'wake');assert.equal(tr.j.tasks[0].wakeId,w1);
+   const rep=analyze(tr.j,{taskId:id1,botId:g.agent.id});
+   assert.equal(rep.trigger,'matched_wake_id');assert.equal(rep.wakeId,w1);assert.equal(rep.channel,'email');assert.ok(rep.queueToClaimMs>=0);assert.equal(rep.completed,true);
+   assert.equal(rep.claimEvents,1);}
+ assert.equal((await http('GET','/api/qa-lab-trace?root='+id1,{qa:'wrong-key-xxxx'})).code,403);
+
+ // 4. One wake per job; per-bot throttle holds a second job inside 30 s; a claim with no wake ID reads "unknown".
+ assert.equal((await inWs(()=>f.maybeWakeLabJob(g.agent,id1))).skipped,'lab_out_of_scope'); // done job: no wake
+ off+=31000;const id2=await newJob('Second job',g.agent.id);assert.equal(emailFor(id2).length,1);
+ assert.equal((await inWs(()=>f.maybeWakeLabJob(g.agent,id2))).skipped,'lab_job_already_woken');
+ const id3=await newJob('Third job, inside the throttle window',g.agent.id);assert.equal(emailFor(id3).length,0,'throttled');
+ const c2=await http('GET','/api/gateway/tasks/next?taskId='+id2,{key:g.key});assert.equal(c2.j.task.id,id2);assert.equal(c2.j.task.pickupTrigger,'unknown');assert.equal(c2.j.task.wakeId,undefined);
+ // A retry while a job is running hands back the running job and records nothing new.
+ const w2=wakeIdIn(emailFor(id2)[0].text);const again=await http('GET','/api/gateway/tasks/next?taskId='+id2+'&wakeId='+w2,{key:g.key});assert.equal(again.j.task.pickupTrigger,'unknown');
+ assert.ok(await inWs(()=>f.getJ('fm:labWake:'+w2)),'unmatched wake ID is not consumed');
+ await complete(g.key,id2);
+ // A made-up wake ID, and a wake ID for another job, do not match this job.
+ assert.equal((await http('GET','/api/gateway/tasks/next?taskId='+id3+'&wakeId=wake_'+'0'.repeat(32),{key:g.key})).j.task?.pickupTrigger,'unknown');
+ await inWs(async()=>{const t=await f.getJ('fm:task:'+id3);Object.assign(t,{status:'queued'});delete t.startedAt;delete t.claimToken;delete t.pickupTrigger;await f.setJ('fm:task:'+id3,t);});
+ const c3=await http('GET','/api/gateway/tasks/next?taskId='+id3+'&wakeId='+w2,{key:g.key});assert.equal(c3.j.task.id,id3);assert.equal(c3.j.task.pickupTrigger,'unknown');
+ await complete(g.key,id3);
+ assert.equal((await http('GET','/api/jobs/'+id3,{cookie:'ck'})).j.pickup.pickupTrigger,'unknown');
+
+ // 5. Expired wake IDs never match.
+ off+=31000;const id4=await newJob('Fourth job',g.agent.id);const w4=wakeIdIn(emailFor(id4)[0].text);off+=601000;
+ const c4=await http('GET','/api/gateway/tasks/next?taskId='+id4+'&wakeId='+w4,{key:g.key});assert.equal(c4.j.task.pickupTrigger,'unknown');await complete(g.key,id4);
+
+ // 6. Only the configured Grok bot; not other bots, not hosted, not when the kill switch is on, not outside isolated Lab, not when off.
+ const before=sent.length;off+=31000;
+ const id5=await newJob('Job for another bot',other.agent.id);assert.equal(sent.length,before,'other bot gets no wake');
+ await inWs(()=>f.setJ('fm:kill','1'));const id6=await newJob('Killed',g.agent.id);assert.equal(sent.length,before,'kill switch');await inWs(()=>f.r(['DEL','fm:kill']));
+ ctx.__labOn=false;off+=31000;const id7=await newJob('Lab not isolated',g.agent.id);assert.equal(sent.length,before,'fails closed outside isolated Lab');ctx.__labOn=true;
+ env.ALTER_LAB_JOB_WAKE='';off+=31000;const id8=await newJob('Job wake off',g.agent.id);assert.equal(sent.length,before,'opt-in only');env.ALTER_LAB_JOB_WAKE='1';
+ env.ALTER_LAB_JOB_WAKE_CHANNEL='cursor-webhook';off+=31000;const id9=await newJob('Cursor stays off',g.agent.id);assert.equal(sent.length,before,'cursor stays off');
+ void id5,id6,id7,id8,id9;
+
+ // 7. Signed webhook: same job ID and wake ID, Standard Webhooks signature, only to an x.ai or grok.com https target.
+ for(const id of [id6,id7,id8,id9])await inWs(async()=>{const t=await f.getJ('fm:task:'+id);t.status='dismissed';await f.setJ('fm:task:'+id,t);});
+ env.ALTER_LAB_JOB_WAKE_CHANNEL='webhook';
+ const secret='whsec_'+Buffer.from('0123456789abcdef0123456789abcdef').toString('base64');
+ await inWs(async()=>{const a=await f.getJ('fm:agent:'+g.agent.id);a.wake={channel:'webhook',target:'https://grok.com.evil.example/hook',secret};await f.setJ('fm:agent:'+g.agent.id,a);});
+ off+=31000;const idA=await newJob('Webhook bad host',g.agent.id);assert.equal(sent.length,before,'bad webhook host refused');
+ await inWs(async()=>{const t=await f.getJ('fm:task:'+idA);t.status='dismissed';await f.setJ('fm:task:'+idA,t);const a=await f.getJ('fm:agent:'+g.agent.id);a.wake.target='https://hooks.grok.com/trigger/abc';await f.setJ('fm:agent:'+g.agent.id,a);});
+ off+=31000;const idB=await newJob('Webhook job',g.agent.id);const ping=sent[sent.length-1];
+ assert.equal(ping.url,'https://hooks.grok.com/trigger/abc');const body=JSON.parse(ping.opts.body);
+ assert.equal(body.event,'alter.job.waiting');assert.equal(body.taskId,idB);assert.equal(body.botId,g.agent.id);assert.match(body.wakeId,/^wake_[a-f0-9]{32}$/);
+ const hd=ping.opts.headers,want=crypto.createHmac('sha256',Buffer.from(secret.replace(/^whsec_/,''),'base64')).update(hd['webhook-id']+'.'+hd['webhook-timestamp']+'.'+ping.opts.body).digest('base64');
+ assert.equal(hd['webhook-signature'],'v1,'+want);assert.equal(ping.opts.redirect,'error');
+ const cB=await http('GET','/api/gateway/tasks/next?taskId='+idB+'&wakeId='+body.wakeId,{key:g.key});assert.equal(cB.j.task.pickupTrigger,'wake');assert.equal(cB.j.task.wakeChannel,'webhook');
+ await complete(g.key,idB);assert.equal((await http('GET','/api/jobs/'+idB,{cookie:'ck'})).j.pickup.wakeChannel,'webhook');
+
+ // 8. MCP: foreman_next_task advertises and honors wake_id in Lab.
+ env.ALTER_LAB_JOB_WAKE_CHANNEL='email';off+=31000;const idC=await newJob('MCP job',g.agent.id);const wC=wakeIdIn(emailFor(idC)[0].text);
+ const src2=fs.readFileSync(API,'utf8');assert.match(src2,/name === 'foreman_next_task'.*wake_id/);
+ assert.match(src2,/claimTask\(agent, _tid \|\| undefined, String\(\(args \|\| \{\}\)\.wake_id/);
+ const cC=await inWs(()=>f.claimTask(g.agent,idC,wC));assert.equal(cC.pickupTrigger,'wake');
+ console.log('PASS Lab job wake: production email format with exact job + single-use wake ID; matched claim = wake, else unknown; one wake per job, throttle, expiry, kill switch, opt-in, Grok only, Cursor off; signed webhook carries the same IDs');
+})().catch(e=>{console.error(e);process.exit(1)});
+// Console: a wake link (&job=..&wake=..) makes the next Claim click claim exactly that job with the wake ID, once; anything else is ignored.
+{const html=fs.readFileSync(path.join(__dirname,'public/runner.html'),'utf8');
+ assert.match(html,/\/\^task_\[a-f0-9\]\{8,32\}\$\/\.test\(j\)&&\/\^wake_\[a-f0-9\]\{32\}\$\/\.test\(w\)\?'tasks\/next\?taskId='\+j\+'&wakeId='\+w:''/);
+ assert.match(html,/const cp=exactClaim\|\|'tasks\/next';exactClaim='';paintTask\(\(await call\(cp\)\)\.task\)/);}

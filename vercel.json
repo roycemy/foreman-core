@@ -3,7 +3,8 @@
     "deploymentEnabled": {
       "feat/work-visibility": false,
       "feat/alter-lab-v0": false,
-      "feat/lab-wake-measurement": false
+      "feat/lab-wake-measurement": false,
+      "lab-wake-v1": false
     }
   },
   "redirects": [
