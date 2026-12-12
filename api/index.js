@@ -63,6 +63,7 @@ const labResearchRequested=()=>process.env.VERCEL_ENV==='preview'&&process.env.A
 // connect check). Keyed on the request flag, not the isolation check, so a half-configured Lab still fails closed.
 const labHostedOff=()=>Object.assign(new Error('Hosted bots do not run in Alter Lab.'),{code:'lab_hosted_off'});
 const researchRoot=t=>!!t&&!t.parentId&&/^QA Lab lab[0-9a-f]{14,40}:/i.test(t.title||'');
+const labWakeTraceRoot=t=>!!t&&!t.parentId&&t.createdBy==='owner'&&/^agent_[a-f0-9]+$/.test(t.assignee||'')&&/^Lab wake test [a-f0-9]{16,40}$/.test(t.title||'');
 const researchFields=t=>({id:t.id,title:t.title,assignee:t.assignee||null,createdBy:t.createdBy||null,clientRef:t.clientRef||null,parentId:t.parentId||null,childId:t.childId||null,status:t.status,createdAt:t.createdAt,assignedAt:t.assignedAt||null,startedAt:t.startedAt||null,finishedAt:t.finishedAt||null,result:t.result||null,resultTruncated:!!t.resultTruncated,brief:t.brief||'',context:t.context||'',modelCostUsd:t.modelCostUsd??null,modelCostSource:t.modelCostSource||null});
 const mem = global.__mem || (global.__mem = { kv: new Map(), lists: new Map() });
 let storeQuotaUntil = 0;
@@ -2953,12 +2954,12 @@ module.exports = async (req, res) => {
         if(!id)return res.json(base);
         if(!/^task_[a-f0-9]{8,32}$/i.test(id))return res.status(400).json({error:'invalid_root'});
         const root=await getJ('fm:task:'+id);
-        if(!researchRoot(root))return res.status(404).json({error:'lab_root_not_found'});
+        if(!researchRoot(root)&&!labWakeTraceRoot(root))return res.status(404).json({error:'lab_root_not_found'});
         const child=root.childId?await getJ('fm:task:'+root.childId):null;
         const tasks=[root,...(child&&child.parentId===root.id?[child]:[])].map(researchFields);
         const ids=new Set(tasks.map(t=>t.id));
         const events=(await r(['LRANGE','fm:events',0,299])).filter(Boolean).map(JSON.parse).filter(e=>ids.has(e.taskId)).reverse()
-          .map(e=>({id:e.id,at:e.at,type:e.type,kind:e.kind,agentId:e.agentId||null,toAgentId:e.toAgentId||null,taskId:e.taskId,childTaskId:e.childTaskId||null,text:e.text}));
+          .map(e=>({id:e.id,at:e.at,type:e.type,kind:e.kind,agentId:e.agentId||null,toAgentId:e.toAgentId||null,taskId:e.taskId,childTaskId:e.childTaskId||null,text:e.text,channel:['email','webhook','cursor-webhook'].includes(e.channel)?e.channel:null,wakeId:/^(?:wake_)?[a-f0-9]{16,64}$/.test(e.wakeId||'')?e.wakeId:null}));
         return res.json({...base,tasks,events,eventWindowMax:300});
       });
     }
