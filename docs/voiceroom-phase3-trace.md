@@ -1,6 +1,6 @@
 # VoiceRoom Phase 3: revised contribution trace
 
-**Pinned base:** `lab-wake-v1` at `e601aded29bdc714237c89c3bf090a458670a9c2`. The remote head matched before and after the work. The patch applies cleanly to that exact base. This is an uncommitted local patch for review, with no push, merge, deploy, or live run.
+**Pinned base:** `lab-wake-v1` at `e601aded29bdc714237c89c3bf090a458670a9c2`. The remote head matched before and after the work. The patch applies cleanly to that exact base. The Phase 3 change is committed on `feat/voiceroom-phase3-trace`.
 
 The patch changes only `createCapture` in `qa/lab-study.cjs` and adds fixtures to `qa/lab-study.test.cjs` without replacing existing assertions. The trace endpoint and deployment preflight are unchanged. Baseline: [capture](https://github.com/roycemy/foreman-core/blob/e601aded29bdc714237c89c3bf090a458670a9c2/qa/lab-study.cjs#L28-L46), [preflight](https://github.com/roycemy/foreman-core/blob/e601aded29bdc714237c89c3bf090a458670a9c2/qa/lab-study.cjs#L63-L64), [metadata endpoint](https://github.com/roycemy/foreman-core/blob/e601aded29bdc714237c89c3bf090a458670a9c2/api/index.js#L3013-L3032).
 
