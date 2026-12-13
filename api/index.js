@@ -1936,7 +1936,7 @@ async function runHosted(agent, t) {
 const COOKIE = 'fm_sess';
 const LEGACY_CLAIM_HASH = '939eed690d2af252b4940442b755cb84ba4c27be515142877a44b1a32424454d';
 const cookieOf = req => { const m = String(req.headers.cookie || '').match(new RegExp('(?:^|; )' + COOKIE + '=([^;]+)')); return m ? m[1] : null; };
-async function getSession(req) { const t = cookieOf(req); if (!t) return null; const v = await r(['GET', 'gl:sess:' + sha(t)]);if(!v)return null;const sess=JSON.parse(v),u=await getJ('gl:user:'+sha(sess.email));if(u&&u.pwAt&&!(Number(sess.at)>=Number(u.pwAt)))return null;if(!(u&&u.id===sess.uid&&u.ws===sess.ws))return null;/* backfill the workspace owner record for accounts that predate it: ownerEmailForWs gates bot-declared wake inboxes, and without this row an owner's own signup email reads as not-allowed forever (Instinct wake stayed pending, Dec 2) */if(sess.ws&&sess.ws!=='legacy'){const wk='gl:ws:'+sess.ws;if(!(await getJ(wk)))await setJ(wk,{email:String(sess.email||'').trim().toLowerCase(),createdAt:u.createdAt||now(),backfilledAt:now()});}return sess; }
+async function getSession(req, {backfillOwner=true}={}) { const t = cookieOf(req); if (!t) return null; const v = await r(['GET', 'gl:sess:' + sha(t)]);if(!v)return null;const sess=JSON.parse(v),u=await getJ('gl:user:'+sha(sess.email));if(u&&u.pwAt&&!(Number(sess.at)>=Number(u.pwAt)))return null;if(!(u&&u.id===sess.uid&&u.ws===sess.ws))return null;/* backfill the workspace owner record for accounts that predate it: ownerEmailForWs gates bot-declared wake inboxes, and without this row an owner's own signup email reads as not-allowed forever (Instinct wake stayed pending, Dec 2) */if(backfillOwner&&sess.ws&&sess.ws!=='legacy'){const wk='gl:ws:'+sess.ws;if(!(await getJ(wk)))await setJ(wk,{email:String(sess.email||'').trim().toLowerCase(),createdAt:u.createdAt||now(),backfilledAt:now()});}return sess; }
 const setCookie = (res, v, maxAge) => res.setHeader('Set-Cookie', `${COOKIE}=${v}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAge}`);
 async function startSession(res, user) { const t = crypto.randomBytes(32).toString('hex'), key = 'gl:sess:' + sha(t); await r(['SET', key, JSON.stringify({ uid: user.id, email: user.email, ws: user.ws, at: Date.now() }), 'EX', 2592000]); setCookie(res, t, 2592000); return key; }
 // Deletes every owner session of one account: sessions made before this code existed too, since they are found by scanning gl:sess:*
@@ -3017,6 +3017,20 @@ module.exports = async (req, res) => {
     // env (header x-alter-qa). It may file small "QA "-prefixed jobs through the same /tasks path the task
     // box uses, and read a minimal status view to check delegation end to end. Not an owner session: job
     // creation is IP-limited and title-fenced, and no other write opens for it.
+    // Owner-session preflight only. Do not open a runner or flush deferred wakes to attest readiness.
+    if(path==='/lab-preflight'){
+      res.setHeader('Cache-Control','no-store');
+      if(!labResearchRequested())return res.status(404).json({error:'not_found'});
+      if(req.method!=='GET')return res.status(405).json({error:'method_not_allowed'});
+      if(!await getSession(req,{backfillOwner:false}))return res.status(401).json({error:'auth'});
+      const rawSha=String(process.env.VERCEL_GIT_COMMIT_SHA||'');
+      const deploymentSha=/^[a-f0-9]{40}$/.test(rawSha)?rawSha:null;
+      const isolated=labResearchEnabled();
+      const wakeOff=process.env.ALTER_LAB_JOB_WAKE!=='1';
+      return res.json({deploymentSha,isolation:isolated?'PASS':'FAIL',
+        jobWakeDelivery:isolated?(wakeOff?'blocked':'not_attested'):'not_attested',
+        pairingPreflight:isolated&&wakeOff&&deploymentSha?'PASS':'FAIL'});
+    }
     const qaKeyOk=()=>{const k=process.env.ALTER_QA_KEY||'';const h=String(req.headers['x-alter-qa']||'');return k.length>0&&h.length===k.length&&crypto.timingSafeEqual(Buffer.from(h),Buffer.from(k));};
     if(path==='/qa-lab-trace'&&req.method==='GET'){
       res.setHeader('Cache-Control','no-store');
