@@ -165,8 +165,21 @@ const complete=async(key,id)=>{off+=2000;const c=await http('POST','/api/gateway
  assert.ok(!leadMail.text.includes(title));
  assert.equal((await start()).j.task.id,root.id);
  assert.equal(emailFor(root.id).length,1);
+ const leadWake=wakeIdIn(leadMail.text);
+ const check=(key,wakeId=leadWake)=>http('POST','/api/gateway/lab-hq-wake/verify',{key,body:{taskId:root.id,wakeId}});
+ assert.equal((await check(g.key)).code,404);
+ assert.equal((await check(lead.key,'wake_'+'0'.repeat(32))).code,404);
+ const proof=await check(lead.key);
+ assert.equal(proof.code,200);assert.equal(proof.j.verified,true);assert.equal(proof.j.taskId,root.id);
+ assert.equal(proof.j.peerId,g.agent.id);assert.equal(proof.j.assignee,lead.agent.id);
+ assert.equal(proof.j.exchange,'delegate');assert.ok(proof.j.brief.includes(title));assert.equal(proof.j.wakeId,undefined);
+ assert.equal((await check(lead.key)).code,200,'verification does not consume the wake');
+ const refused=await http('GET','/api/gateway/tasks/next?taskId='+root.id+'&wakeId=wake_'+'0'.repeat(32),{key:lead.key});
+ assert.equal(refused.j.task,null,'invalid wake cannot mutate structured root');
+ assert.equal((await inWs(()=>f.getJ('fm:task:'+root.id))).status,'queued');
  const started=await http('GET','/api/gateway/tasks/next?taskId='+root.id+'&wakeId='+wakeIdIn(leadMail.text),{key:lead.key});
  assert.equal(started.j.task.id,root.id);assert.equal(started.j.task.pickupTrigger,'wake');
+ assert.equal((await check(lead.key)).code,404,'after claim the wake cannot be verified');
  assert.equal((await start('handoff-hq-002')).j.error,'lab_hq_lead_already_running');
  // Even malformed punctuation in the visible brief cannot change the authoritative pair.
  await inWs(async()=>{const t=await f.getJ('fm:task:'+root.id);t.brief=t.brief.replace('exchange: delegate\n','exchange: delegate.\n');await f.setJ('fm:task:'+root.id,t);});

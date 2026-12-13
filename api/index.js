@@ -712,6 +712,17 @@ async function labWakeMatch(agent,jobId,wakeId){
   const w=await getJ('fm:labWake:'+wakeId);
   return w&&w.wakeId===wakeId&&w.jobId===jobId&&w.botId===agent.id&&Number(w.exp)>Date.now()?w:null;
 }
+// Inspect the scoped HQ root before taking it. Authenticated, read-only, no cache.
+async function verifyLabHqWake(agent,body){
+  const cfg=labJobWakeConfig(agent);
+  if(!cfg?.lead||agent.status!=='active'||agent.paused||agent.hosted||agent.harness||await r(['GET','fm:kill']))return null;
+  const id=typeof body?.taskId==='string'?body.taskId:'';
+  if(!/^task_[a-f0-9]{8,32}$/.test(id))return null;
+  const t=await getJ('fm:task:'+id);
+  if(!labHqRoot(t)||t.assignee!==agent.id||t.status!=='queued'||t.labHandoff.peerId!==cfg.peerId||
+     !await labWakeMatch(agent,id,body.wakeId))return null;
+  return {verified:true,taskId:id,assignee:t.assignee,peerId:t.labHandoff.peerId,exchange:t.labHandoff.exchange,title:t.title,brief:t.brief};
+}
 function wakeChannelFor(a) {
   const w = a.wake && a.wake.channel ? a.wake : null; // a bot's own declared target wins; deployment env is the fallback, legacy workspace only
   return w && w.channel === 'webhook' && wakeHasSecret(w) ? 'webhook'
@@ -1800,8 +1811,8 @@ function waitSecondsFrom(v){const n=Math.floor(Number(v));return Number.isFinite
 async function waitForWork(agent,secs){const end=Date.now()+secs*1000;for(;;){const q=(await listTasks()).some(t=>!t.orchestration&&t.status==='queued'&&(t.assignee===agent.id||(!t.assignee&&!botCantWork(agent))));if(q||Date.now()+WAIT_STEP_MS>end)return q;await new Promise(ok=>setTimeout(ok,WAIT_STEP_MS));}}
 async function claimTask(agent, taskId, wakeId) { if(agent.status!=='active'||agent.paused||await r(['GET','fm:kill']))return null;await flushDueWakes();await r(['SET','fm:claimSeen:'+agent.id,now(),'EX','604800']);await expireStalledTasks();await leaseRequeueOrphanedTasks();await expireUnpickedParallelParts();await reconcileTaskParents();await reassignAsleepQueuedTasks(agent.id);const active=(await listTasks()).find(t=>t.assignee===agent.id&&t.status==='running');if(active)return active;let t = null;
   if (taskId) { const cand = await getJ('fm:task:' + taskId); t = (cand && !cand.orchestration && cand.status === 'queued' && (cand.assignee === agent.id || (!cand.assignee && !botCantWork(agent)))) ? cand : null; } // targeted claim: exact job only, never falls through to the oldest eligible job
-  else { const ts = (await listTasks()).filter(t => !t.orchestration && t.status === 'queued' && (t.assignee === agent.id || (!t.assignee && !botCantWork(agent)))).reverse(); t = ts[0]; } if (!t) return null;
-  const key='fm:task:'+t.id,raw=await r(['GET',key]),live=raw&&JSON.parse(raw);if(!live||live.status!=='queued'||(live.assignee&&live.assignee!==agent.id))return null;t.status = 'running'; t.assignee = agent.id; t.startedAt = now(); t.progressAt = t.startedAt; t.claimedAt = t.startedAt; t.claimAttempts = (t.claimAttempts || 0) + 1; t.claimToken = crypto.randomBytes(8).toString('hex'); delete t.leaseBrokenAt; delete t.needsAttention;const lw=labResearchRequested()?await labWakeMatch(agent,t.id,wakeId):null;if(lw){t.wakeId=lw.wakeId;t.wakeChannel=lw.channel;t.pickupTrigger='wake';}else if(labResearchRequested()){delete t.wakeId;t.pickupTrigger='unknown';}if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(t)])!==1)return null;if(lw)await r(['DEL','fm:labWake:'+lw.wakeId]); await event(agent.id, 'task_started', 'Started: ' + t.title, { kind: 'TASK_STARTED', taskId: t.id, noProgress: true, ...(lw?{wakeId:lw.wakeId,channel:lw.channel}:{}) }); return t; }
+  else { const ts = (await listTasks()).filter(t => !t.orchestration && t.status === 'queued' && !labHqRoot(t) && (t.assignee === agent.id || (!t.assignee && !botCantWork(agent)))).reverse(); t = ts[0]; } if (!t) return null;
+  const key='fm:task:'+t.id,raw=await r(['GET',key]),live=raw&&JSON.parse(raw);if(!live||live.status!=='queued'||(live.assignee&&live.assignee!==agent.id))return null;t.status = 'running'; t.assignee = agent.id; t.startedAt = now(); t.progressAt = t.startedAt; t.claimedAt = t.startedAt; t.claimAttempts = (t.claimAttempts || 0) + 1; t.claimToken = crypto.randomBytes(8).toString('hex'); delete t.leaseBrokenAt; delete t.needsAttention;const lw=labResearchRequested()?await labWakeMatch(agent,t.id,wakeId):null;if(labHqRoot(live)&&(!taskId||!lw||!labJobWakeConfig(agent)?.lead))return null;if(lw){t.wakeId=lw.wakeId;t.wakeChannel=lw.channel;t.pickupTrigger='wake';}else if(labResearchRequested()){delete t.wakeId;t.pickupTrigger='unknown';}if(await r(['EVAL',AGENT_CAS,1,key,raw,JSON.stringify(t)])!==1)return null;if(lw)await r(['DEL','fm:labWake:'+lw.wakeId]); await event(agent.id, 'task_started', 'Started: ' + t.title, { kind: 'TASK_STARTED', taskId: t.id, noProgress: true, ...(lw?{wakeId:lw.wakeId,channel:lw.channel}:{}) }); return t; }
 /* A finished job must carry a real result: not empty, long enough to be one, and sharing at least one word with what was asked. A failed job is exempt. */
 const MIN_RESULT_CHARS=20,BRIEF_STOP=new Set(['that','this','with','from','have','will','your','them','then','into','about','please','make','give','send','what','when','which','would','could','should','there','their','also','just','some','done','job','task']);
 function briefTerms(t){const m=String((t.title||'')+' '+(t.brief||'')).toLowerCase().match(/[a-z0-9]{4,}/g)||[];return [...new Set(m.filter(w=>!BRIEF_STOP.has(w)))].slice(0,60);}
@@ -3179,6 +3190,11 @@ async function routes(req, res, path, body, agentPre) {
     // --- agent-facing gateway ---
     if (path.startsWith('/gateway')) {
       const agent = agentPre;
+      if(path==='/gateway/lab-hq-wake/verify'&&req.method==='POST'){
+        res.setHeader('Cache-Control','no-store');
+        const proof=await verifyLabHqWake(agent,body);
+        return proof?res.json(proof):res.status(404).json({error:'lab_hq_wake_not_verified'});
+      }
       if(path==='/gateway/routing'&&req.method==='GET')return res.json(await routing(new URL(req.url,'https://local.invalid').searchParams.get('category')||''));
       if(path==='/gateway/inbox'&&req.method==='GET')return res.json({tasks:await inbox(agent)});
       if(path==='/gateway/teammates'&&req.method==='GET')return res.json({bots:await teammates()});
