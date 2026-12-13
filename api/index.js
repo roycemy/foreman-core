@@ -62,7 +62,10 @@ const labResearchRequested=()=>process.env.VERCEL_ENV==='preview'&&process.env.A
 // Lab never runs a hosted bot: no xAI or Muse request with a stored key, from any path (new job, manual assign,
 // connect check). Keyed on the request flag, not the isolation check, so a half-configured Lab still fails closed.
 const labHostedOff=()=>Object.assign(new Error('Hosted bots do not run in Alter Lab.'),{code:'lab_hosted_off'});
-const researchRoot=t=>!!t&&!t.parentId&&/^QA Lab lab[0-9a-f]{14,40}:/i.test(t.title||'');
+const labBotId=x=>/^agent_[a-f0-9]+$/.test(x||'');
+const labHqRoot=t=>!!t&&!t.parentId&&t.createdBy==='owner'&&labBotId(t.assignee)&&
+  t.labHandoff?.leadId===t.assignee&&labBotId(t.labHandoff.peerId)&&t.labHandoff.peerId!==t.assignee&&t.labHandoff.exchange==='delegate';
+const researchRoot=t=>!!t&&!t.parentId&&(labHqRoot(t)||/^QA Lab lab[0-9a-f]{14,40}:/i.test(t.title||''));
 const labWakeTraceRoot=t=>!!t&&!t.parentId&&t.createdBy==='owner'&&/^agent_[a-f0-9]+$/.test(t.assignee||'')&&/^Lab wake test [a-f0-9]{16,40}$/.test(t.title||'');
 const researchFields=t=>({id:t.id,title:t.title,assignee:t.assignee||null,createdBy:t.createdBy||null,clientRef:t.clientRef||null,parentId:t.parentId||null,childId:t.childId||null,status:t.status,createdAt:t.createdAt,assignedAt:t.assignedAt||null,startedAt:t.startedAt||null,finishedAt:t.finishedAt||null,result:t.result||null,resultTruncated:!!t.resultTruncated,brief:t.brief||'',context:t.context||'',modelCostUsd:t.modelCostUsd??null,modelCostSource:t.modelCostSource||null,pickupTrigger:t.pickupTrigger==='wake'&&t.wakeId?'wake':(t.startedAt?'unknown':null),wakeId:t.pickupTrigger==='wake'&&/^wake_[a-f0-9]{32}$/.test(t.wakeId||'')?t.wakeId:null});
 const mem = global.__mem || (global.__mem = { kv: new Map(), lists: new Map() });
@@ -634,12 +637,15 @@ function envWakeEmail(a) { const p = String((a && a.providerId) || '').toUpperCa
 // Alter Lab job wake (opt-in, isolated Preview Lab only; production wakes are untouched). Any job assigned to the one configured Lab
 // Grok bot gets production's wake email format, plus a single-use wake ID bound to that job and bot, so a claim that hands back that
 // exact job can be tied to that wake. A claim without a matching wake ID is recorded as trigger "unknown", never as a scheduled pull.
-function labJobWakeConfig(){
+function labJobWakeConfig(agent){
   if(!labResearchEnabled()||process.env.ALTER_LAB_JOB_WAKE!=='1')return null;
   const botId=String(process.env.ALTER_LAB_WAKE_BOT_ID||'');
+  const leadId=String(process.env.ALTER_LAB_INSTINCT_WAKE_BOT_ID||'');
+  const ttl=Math.min(1800,Math.max(60,Math.floor(Number(process.env.ALTER_LAB_WAKE_ID_TTL_S)||600)));
+  if(agent?.providerId==='instinct'&&agent.id===leadId&&leadId!==botId&&labBotId(leadId)&&labBotId(botId))
+    return {botId:leadId,peerId:botId,channel:'email',ttl,lead:true};
   const channel=String(process.env.ALTER_LAB_JOB_WAKE_CHANNEL||'email');
   if(!/^agent_[a-f0-9]+$/.test(botId)||!['email','webhook','cursor-webhook'].includes(channel))return null;
-  const ttl=Math.min(1800,Math.max(60,Math.floor(Number(process.env.ALTER_LAB_WAKE_ID_TTL_S)||600)));
   return {botId,channel,ttl};
 }
 function labRunnerLink(botId,jobId,wakeId){
@@ -657,15 +663,15 @@ async function postLabJobPing(w,payload,msgId){
 }
 const LAB_WAKE_THROTTLE_S=30;
 async function maybeWakeLabJob(a,jobId){
-  const cfg=labJobWakeConfig();
+  const cfg=labJobWakeConfig(a);
   if(!cfg)return {skipped:'lab_job_wake_off'};
   if(!a||a.id!==cfg.botId||typeof jobId!=='string'||!/^task_[a-f0-9]{8,32}$/.test(jobId))return {skipped:'lab_out_of_scope'};
   const bot=await getJ('fm:agent:'+a.id), t=await getJ('fm:task:'+jobId);
-  if(!bot||bot.providerId!=='grok'||bot.status!=='active'||bot.paused||bot.hosted||!t||t.assignee!==bot.id||t.status!=='queued'||t.orchestration||
-     await r(['GET','fm:kill']))return {skipped:'lab_out_of_scope'};
+  if(!bot||bot.providerId!==(cfg.lead?'instinct':'grok')||bot.status!=='active'||bot.paused||bot.hosted||bot.harness||!t||t.assignee!==bot.id||t.status!=='queued'||t.orchestration||
+     (cfg.lead&&(!labHqRoot(t)||t.labHandoff.peerId!==cfg.peerId))||await r(['GET','fm:kill']))return {skipped:'lab_out_of_scope'};
   let send;
   if(cfg.channel==='email'){
-    const from=String(process.env.ALTER_LAB_WAKE_MAIL_FROM||'').trim().toLowerCase(), to=String(process.env.ALTER_LAB_WAKE_MAIL_TO||'').trim().toLowerCase();
+    const from=String(process.env.ALTER_LAB_WAKE_MAIL_FROM||'').trim().toLowerCase(), to=String((cfg.lead?process.env.ALTER_LAB_INSTINCT_WAKE_MAIL_TO:process.env.ALTER_LAB_WAKE_MAIL_TO)||'').trim().toLowerCase();
     const token=process.env.ALTER_LAB_WAKE_MAIL_KEY, addr=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
     if(!token||!addr.test(from)||!addr.test(to)||from===to)return {skipped:'lab_email_not_configured'};
     send=(wakeId)=>{const who=String(bot.name||'your bot').slice(0,40), link=labRunnerLink(bot.id,jobId,wakeId);
@@ -784,7 +790,30 @@ async function taskForAgent(agent,id) {
 
 // A long prompt must survive the 120-char display cap on titles: the full text rides in brief (cap 1500) so no instruction is silently lost.
 function preserveFullPrompt(body){ if(body&&!String(body.brief||'').trim()&&String(body.title||'').length>120) body.brief=String(body.title); return body; }
-async function newTask(o) { const t = { id: o.id || rid('task'), title: truncTitle(String(o.title || 'Untitled'), 120), brief: String(o.brief || '').slice(0, 1500), assignee: o.assignee || null, status: o.hold ? 'waiting' : 'queued', parentId: o.parentId || null, context: String(o.context || '').slice(0, 4000), createdBy: o.createdBy || 'owner', createdAt: now(), result: null, ...(o.category ? { category: o.category } : {}), ...(o.routingReason ? { routingReason: o.routingReason } : {}), ...(o.unrouted ? { unrouted: true } : {}), ...(o.allAsleep ? { allAsleep: true } : {}), ...(o.assignee ? { assignedAt: now() } : {}), ...(o.assignedBy ? { assignedBy: o.assignedBy } : {}), ...(o.handoffPlan && o.handoffPlan.length ? { handoffPlan: o.handoffPlan } : {}) };
+// Only explicit owner HQ @mentions can create this structured, exact-pair Lab root.
+async function labHqSetup(assignee, request){
+  const lead=await getJ('fm:agent:'+assignee);
+  if(lead?.providerId!=='instinct')return null;
+  const cfg=labJobWakeConfig(lead), grok=labJobWakeConfig();
+  const mailFrom=String(process.env.ALTER_LAB_WAKE_MAIL_FROM||'').trim().toLowerCase(),
+    leadTo=String(process.env.ALTER_LAB_INSTINCT_WAKE_MAIL_TO||'').trim().toLowerCase(),
+    peerTo=String(process.env.ALTER_LAB_WAKE_MAIL_TO||'').trim().toLowerCase(), addr=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+  if(!cfg?.lead||grok?.channel!=='email'||!process.env.ALTER_LAB_WAKE_MAIL_KEY||
+     ![mailFrom,leadTo,peerTo].every(x=>addr.test(x))||mailFrom===leadTo||mailFrom===peerTo||
+     !labRunnerLink(lead.id,'task_00000000','wake_'+'0'.repeat(32)))
+    return {error:'lab_hq_email_wake_not_ready'};
+  const peer=await getJ('fm:agent:'+cfg.peerId);
+  if([lead,peer].some(a=>!a||a.status!=='active'||a.paused||a.hosted||a.harness)||peer.providerId!=='grok'||await r(['GET','fm:kill']))
+    return {error:'lab_hq_pair_not_ready'};
+  if((await listTasks()).some(t=>t.assignee===lead.id&&t.status==='running'))
+    return {error:'lab_hq_lead_already_running'};
+  const labHandoff={leadId:lead.id,peerId:peer.id,exchange:'delegate'};
+  // The note guides the lead; only the server-created metadata is authoritative.
+  const brief='Lab peer: '+peer.id+'; exchange: delegate\n'+
+    'Use work.handoff once with the exact root ID and the peer ID above. Read the child result from your Alter inbox and use it in the final answer.\n\n'+String(request||'');
+  return {labHandoff,brief};
+}
+async function newTask(o) { const t = { id: o.id || rid('task'), title: truncTitle(String(o.title || 'Untitled'), 120), brief: String(o.brief || '').slice(0, 1500), assignee: o.assignee || null, status: o.hold ? 'waiting' : 'queued', parentId: o.parentId || null, context: String(o.context || '').slice(0, 4000), createdBy: o.createdBy || 'owner', createdAt: now(), result: null, ...(o.category ? { category: o.category } : {}), ...(o.routingReason ? { routingReason: o.routingReason } : {}), ...(o.unrouted ? { unrouted: true } : {}), ...(o.allAsleep ? { allAsleep: true } : {}), ...(o.assignee ? { assignedAt: now() } : {}), ...(o.assignedBy ? { assignedBy: o.assignedBy } : {}), ...(o.handoffPlan && o.handoffPlan.length ? { handoffPlan: o.handoffPlan } : {}), ...(o.labHandoff ? { labHandoff: o.labHandoff } : {}) };
   bust();
   // A caller-supplied id (the owner's clientRef) makes creation retry-safe: SET NX, and a repeat returns the task that already exists,
   // with no second job, list entry, wake or hosted run.
@@ -2150,7 +2179,8 @@ async function gatewayActUnlocked(agent, body) {
     if(!labResearchEnabled())return {status:503,body:{error:'lab_runtime_isolation_unverified'}};
     if(action!=='work.handoff'||!researchRoot(task)||task.status!=='running'||task.assignee!==agent.id)
       return {status:403,body:{error:'lab_action_blocked'}};
-    const spec=String(task.brief||'').match(/^Lab peer: (agent_[a-z0-9]+); exchange: (ask|delegate)$/mi);
+    const spec=labHqRoot(task)?[null,task.labHandoff.peerId,task.labHandoff.exchange]:
+      String(task.brief||'').match(/^Lab peer: (agent_[a-z0-9]+); exchange: (ask|delegate)$/mi);
     if(!spec||params.task_id!==taskId||params.to!==spec[1]||!String(params.brief||'').trim()||String(params.brief).length>1000)
       return {status:403,body:{error:'lab_handoff_scope'}};
     const peer=await getJ('fm:agent:'+spec[1]);
@@ -3223,7 +3253,12 @@ async function routes(req, res, path, body, agentPre) {
     if (path === '/tasks' && req.method === 'POST') { if(foreign())return res.status(403).json({error:'origin'}); if (!String(body.title || '').trim()) return res.status(400).json({ error: 'title required' }); preserveFullPrompt(body); const clientRef = /^[A-Za-z0-9_-]{8,64}$/.test(String(body.clientRef || '')) ? 'task_' + sha('ref|' + wsId() + '|' + body.clientRef).slice(0, 24) : null;
       if (clientRef) { const ex = await getJ('fm:task:' + clientRef); if (ex) return res.json({ task: ex, duplicate: true }); }
       await track('first_task_started');if(body.orchestrate===true){const out=await createTaskParts(body,clientRef);return res.status(out.status).json(out.body);}
-      let routed = null, category = null, routingReason = null, unrouted = false, allAsleep = false, assignee = body.assignee || null, handoffPlan = null, brief = body.brief;
+      let routed = null, category = null, routingReason = null, unrouted = false, allAsleep = false, assignee = body.assignee || null, handoffPlan = null, brief = body.brief, labHandoff;
+      if(labResearchRequested()&&body.labHqHandoff===true&&labBotId(assignee)){
+        const setup=await labHqSetup(assignee,brief||body.title);
+        if(setup?.error)return res.status(409).json({error:setup.error});
+        if(setup){brief=setup.brief;labHandoff=setup.labHandoff;}
+      }
       if (body.route === true && !assignee) {
         // One message can span categories: a lead bot takes the strongest one, further matched
         // categories become a planned handoff chain. A hop happens only when a bot actually hands
@@ -3286,7 +3321,7 @@ async function routes(req, res, path, body, agentPre) {
           else{unrouted=true;allAsleep=fallback.eligible>0;routingReason=fallback.reason;}
         }
       }
-      return res.json({ task: await newTask({ ...(clientRef ? { id: clientRef } : {}), title: body.title, brief, assignee, category, routingReason, unrouted, allAsleep, handoffPlan, assignedBy: routed && routed.named ? 'owner' : undefined }), routed, unrouted, ...(allAsleep ? { allAsleep: true } : {}) }); }
+      return res.json({ task: await newTask({ ...(clientRef ? { id: clientRef } : {}), title: body.title, brief, assignee, category, routingReason, unrouted, allAsleep, handoffPlan, labHandoff, assignedBy: routed && routed.named ? 'owner' : undefined }), routed, unrouted, ...(allAsleep ? { allAsleep: true } : {}) }); }
     if(path==='/money'&&req.method==='GET')return res.json(await spendSummary());
     {const sm=path.match(/^\/money\/(spend_[a-f0-9]+)\/(approve|deny)$/);if(sm&&req.method==='POST'){if(foreign())return res.status(403).json({error:'origin'});return send(await reviewSpend(sm[1],sm[2],body.detailsHash));}}
     {const cm=path.match(/^\/agents\/(\w+)\/(connection|reconnect)$/);if(cm){if(cm[2]==='connection'&&req.method==='GET'){const a=await getJ('fm:agent:'+cm[1]);return a?res.json({agentId:a.id,connection:await connectionState(a)}):res.status(404).json({error:'not_found'});}if(cm[2]==='reconnect'&&req.method==='POST'){if(!originOk(req.headers.origin))return res.status(403).json({error:'origin'});return send(await reconnectAgent(cm[1],body));}return res.status(405).json({error:'method_not_allowed'});}}

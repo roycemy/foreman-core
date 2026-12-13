@@ -137,7 +137,57 @@ const complete=async(key,id)=>{off+=2000;const c=await http('POST','/api/gateway
  const src2=fs.readFileSync(API,'utf8');assert.match(src2,/name === 'foreman_next_task'.*wake_id/);
  assert.match(src2,/claimTask\(agent, _tid \|\| undefined, String\(\(args \|\| \{\}\)\.wake_id/);
  const cC=await inWs(()=>f.claimTask(g.agent,idC,wC));assert.equal(cC.pickupTrigger,'wake');
- console.log('PASS Lab job wake: production email format with exact job + single-use wake ID; matched claim = wake, else unknown; one wake per job, throttle, expiry, kill switch, opt-in, Grok only; direct and Cursor signed webhooks carry the same IDs');
+ await complete(g.key,idC);
+
+ // 10. The owner starts from HQ; each real bot gets only its scoped wake, and the linked result returns to the root.
+ const app=fs.readFileSync(path.join(__dirname,'public/js/app.js'),'utf8');
+ assert.match(app,/assignee \? \{ title, assignee, labHqHandoff:true \}/);
+ const lead=await inWs(()=>f.createAgent('Instinct','test','instinct',false,{preset:'balanced'}));
+ const title='Make a three-week launch plan and get a second opinion.';
+ const start=(clientRef='handoff-hq-001')=>http('POST','/api/tasks',{cookie:'ck',body:{title,assignee:lead.agent.id,labHqHandoff:true,clientRef}});
+ const count0=sent.length;
+ assert.equal((await start()).j.error,'lab_hq_email_wake_not_ready');
+ env.ALTER_LAB_INSTINCT_WAKE_BOT_ID=lead.agent.id;
+ env.ALTER_LAB_INSTINCT_WAKE_MAIL_TO='instinct-lab@example.net';
+ await newJob('Ordinary Instinct job must not wake',lead.agent.id);
+ assert.equal(sent.length,count0);
+ ctx.__labOn=false;assert.equal((await start()).code,409);ctx.__labOn=true;
+ env.ALTER_LAB_JOB_WAKE='0';assert.equal((await start()).code,409);env.ALTER_LAB_JOB_WAKE='1';
+ off+=31000;
+ const setup=await start();assert.equal(setup.code,200,JSON.stringify(setup.j));
+ const root=setup.j.task;
+ assert.equal(root.labHandoff.peerId,g.agent.id);
+ assert.equal(root.labHandoff.leadId,lead.agent.id);
+ assert.ok(root.brief.includes(title));
+ const [leadMail]=emailFor(root.id);
+ assert.equal(leadMail.subject,'Alter: job waiting for Instinct');
+ assert.equal(leadMail.to[0],'instinct-lab@example.net');
+ assert.ok(!leadMail.text.includes(title));
+ assert.equal((await start()).j.task.id,root.id);
+ assert.equal(emailFor(root.id).length,1);
+ const started=await http('GET','/api/gateway/tasks/next?taskId='+root.id+'&wakeId='+wakeIdIn(leadMail.text),{key:lead.key});
+ assert.equal(started.j.task.id,root.id);assert.equal(started.j.task.pickupTrigger,'wake');
+ assert.equal((await start('handoff-hq-002')).j.error,'lab_hq_lead_already_running');
+ // Even malformed punctuation in the visible brief cannot change the authoritative pair.
+ await inWs(async()=>{const t=await f.getJ('fm:task:'+root.id);t.brief=t.brief.replace('exchange: delegate\n','exchange: delegate.\n');await f.setJ('fm:task:'+root.id,t);});
+ const handoff=to=>http('POST','/api/gateway/act',{key:lead.key,body:{action:'work.handoff',params:{task_id:root.id,to,brief:'Suggest a measurable launch criterion.'}}});
+ assert.equal((await handoff(other.agent.id)).j.error,'lab_handoff_scope');
+ const action=await handoff(g.agent.id);assert.equal(action.code,200,JSON.stringify(action.j));
+ const child=action.j.result.child_task_id, [childMail]=emailFor(child);
+ assert.equal(childMail.to[0],'grok-inbox@example.net');
+ assert.equal((await handoff(g.agent.id)).j.result.child_task_id,child);
+ assert.equal(emailFor(child).length,1);
+ const claimed=await http('GET','/api/gateway/tasks/next?taskId='+child+'&wakeId='+wakeIdIn(childMail.text),{key:g.key});
+ assert.equal(claimed.j.task.id,child);assert.equal(claimed.j.task.pickupTrigger,'wake');
+ await complete(g.key,child);
+ const inbox=await http('GET','/api/gateway/inbox',{key:lead.key});
+ assert.ok(inbox.j.tasks.some(t=>t.id===child&&t.status==='done'&&t.result));
+ await complete(lead.key,root.id);
+ const record=await http('GET','/api/jobs/'+root.id,{cookie:'ck'});
+ assert.equal(record.j.task.status,'done');assert.ok(record.j.children.some(t=>t.id===child&&t.parentId===root.id));
+ assert.equal((await http('GET','/api/qa-lab-trace?root='+root.id,{qa:'qa-mock-only'})).code,200);
+ console.log('PASS HQ to Instinct to Grok: scoped wakes, exact claims, structured handoff, child result, and final root writeback');
+ console.log('PASS Lab job wake: production email format with exact job + single-use wake ID; matched claim = wake, else unknown; one wake per job, throttle, expiry, kill switch, opt-in, exact configured bots; direct and Cursor signed webhooks carry the same IDs');
 })().catch(e=>{console.error(e);process.exit(1)});
 // Console: a wake link (&job=..&wake=..) makes the next Claim click claim exactly that job with the wake ID, once; anything else is ignored.
 {const html=fs.readFileSync(path.join(__dirname,'public/runner.html'),'utf8');
